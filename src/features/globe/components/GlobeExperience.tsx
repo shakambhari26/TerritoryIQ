@@ -678,12 +678,12 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
         renderer?.showBlocks(null);
         renderer?.setLabels("none");
         renderer?.setSelected(null);
-        setAnnouncement(`Showing ${lensById(next).label.toLowerCase()} on the map of ${next === "customers" ? "India" : manifest.state.name}.`);
+        setAnnouncement(`Showing ${((l) => (l.kind === "team" ? "the sales team" : l.noun.many))(lensById(next))} on the map of ${next === "customers" ? "India" : manifest.state.name}.`);
         return;
       }
       const current = selectionRef.current;
       if (next === "sales" && current.blockId && isTown(current.blockId)) goTo({ level: "district", districtId: current.districtId, blockId: null });
-      setAnnouncement(`Showing ${lensById(next).label.toLowerCase()} on the map.`);
+      setAnnouncement(`Showing ${((l) => (l.kind === "team" ? "the sales team" : l.noun.many))(lensById(next))} on the map.`);
     },
     [commit, goTo, india, lens, manifest.state.name, network],
   );

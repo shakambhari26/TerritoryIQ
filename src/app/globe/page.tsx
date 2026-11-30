@@ -43,7 +43,7 @@ export default async function GlobePage({ searchParams }: { searchParams: Promis
         <h1 className="text-xl font-semibold tracking-tight text-ink">Globe</h1>
         <p className="min-w-[18rem] flex-1 text-xs leading-5 text-ink-muted" data-testid="globe-provisional-notice">
           {network || customers
-            ? "Choose what the map shows below: the sales team or the dealers in West Bengal, or our customers across India. Click a place to see the detail."
+            ? "Choose what the map shows below: the sales team, trade partners in West Bengal, or trade partners across India (dealers and distributors). Click a place to see the detail."
             : "How many people work in each district and block. Red means few people: hire there. Click a place to see who works there."}
         </p>
       </div>

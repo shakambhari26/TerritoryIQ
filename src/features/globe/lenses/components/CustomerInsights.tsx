@@ -28,18 +28,18 @@ const th = "px-2 py-1.5 text-left text-[0.6875rem] font-semibold uppercase track
 const td = "px-2 py-1.5 align-top";
 
 const GROUPS: Array<{ title: string; hint: string; pick: (n: CustomerNote) => boolean }> = [
-  { title: "Same name in both lists", hint: "The customer list and the West Bengal dealer list both have this name.", pick: (n) => n.kind === "both-lists" && n.match === "same-name" },
+  { title: "Same name in both lists", hint: "The pan-India list and the West Bengal list both have this name.", pick: (n) => n.kind === "both-lists" && n.match === "same-name" },
   { title: "Similar name in both lists", hint: "Close spellings, checked one by one; they may or may not be the same firm.", pick: (n) => n.kind === "both-lists" && n.match === "similar-name" },
-  { title: "Twice in the customer list", hint: "The customer list has this name on more than one row, each with its own ERP ID.", pick: (n) => n.kind === "repeated" },
+  { title: "Twice in the pan-India list", hint: "The pan-India list has this name on more than one row, each with its own ERP ID.", pick: (n) => n.kind === "repeated" },
 ];
 
 function NoteItem({ note, lens, period, onSelectPlace, disabled }: { note: CustomerNote; lens: CustomerLens; period: string | null; onSelectPlace: (id: string) => void; disabled: boolean }) {
   return (
     <li className="rounded-xl bg-white px-3 py-2 ring-1 ring-line" data-testid="customer-note">
-      {note.sameDistrict ? <p className="mb-1 text-[0.6875rem] font-semibold text-[#006400]">Same name and same district: very likely one firm. Its dealer-list sales are shown with the customer.</p> : null}
+      {note.sameDistrict ? <p className="mb-1 text-[0.6875rem] font-semibold text-[#006400]">Same name and same district: very likely one firm. Its West Bengal sales are shown with the firm.</p> : null}
       <div className="grid gap-x-4 gap-y-1 sm:grid-cols-2">
         <div>
-          <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-ink-muted">Customer list</p>
+          <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-ink-muted">Pan-India list</p>
           <ul>
             {note.customers.map((c) => (
               <li key={c.id} className="text-sm leading-5">
@@ -56,7 +56,7 @@ function NoteItem({ note, lens, period, onSelectPlace, disabled }: { note: Custo
         </div>
         {note.dealers.length ? (
           <div>
-            <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-ink-muted">West Bengal dealer list</p>
+            <p className="text-[0.625rem] font-semibold uppercase tracking-wider text-ink-muted">West Bengal list</p>
             <ul>
               {note.dealers.map((d) => (
                 <li key={d.id} className="text-sm leading-5 text-ink">
@@ -144,12 +144,12 @@ export const CustomerInsights = forwardRef<HTMLDivElement, Props>(function Custo
   return (
     <section aria-labelledby={`${id}-title`} className="mt-4 rounded-card bg-surface p-4 shadow-card" data-testid="customer-insights" data-lens={lens.id}>
       <h2 id={`${id}-title`} className="text-base font-semibold text-ink">
-        Customers · India
+        Trade partners · Pan India
       </h2>
-      <p className="text-xs text-ink-muted">From {manifest.meta.fileName}. Every row of the sheet is one customer here: nothing is merged, moved or removed. The list has no sales figures.</p>
+      <p className="text-xs text-ink-muted">From {manifest.meta.fileName}. Every row of the sheet is one trade partner here: nothing is merged, moved or removed. The list has no sales figures.</p>
 
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="customer-tiles">
-        <Tile value={c.total.toLocaleString("en-IN")} label="customers (rows in the list)" />
+        <Tile value={c.total.toLocaleString("en-IN")} label="trade partners (rows in the list)" />
         {types.slice(0, 2).map(([t, k]) => (
           <Tile key={t} value={k.toLocaleString("en-IN")} label={k === 1 ? t.toLowerCase() : `${t.toLowerCase()}s`} />
         ))}
@@ -161,7 +161,7 @@ export const CustomerInsights = forwardRef<HTMLDivElement, Props>(function Custo
       <div ref={nbRef} tabIndex={-1} className="mt-4 scroll-mt-4 rounded-2xl bg-[#eda100]/10 p-4 ring-1 ring-[#eda100]/40 outline-none" id="customer-nb" data-testid="customer-nb">
         <h3 className="text-sm font-semibold text-ink">NB: names that appear more than once</h3>
         <p className="mt-1 text-xs leading-5 text-ink">
-          The names below appear in both the customer list and the West Bengal dealer list, or more than once in the customer list. They may be the same firm, or different firms with a common
+          The names below appear in both the pan-India list and the West Bengal list, or more than once in the pan-India list. They may be the same firm, or different firms with a common
           name, so the two lists may <strong className="font-semibold">overlap or conflict</strong> here. <strong className="font-semibold">Nothing has been merged or removed</strong>: every row
           stays exactly as the sheets have it, and each list still counts its own rows. Please check with the sales team before treating any of these as one firm.
         </p>
@@ -169,12 +169,12 @@ export const CustomerInsights = forwardRef<HTMLDivElement, Props>(function Custo
       </div>
 
       <div className="mt-4 overflow-x-auto rounded-2xl bg-white p-4 ring-1 ring-line">
-        <h3 className="text-xs font-semibold text-ink-muted">States · most customers first</h3>
+        <h3 className="text-xs font-semibold text-ink-muted">States · most trade partners first</h3>
         <table className="mt-1 w-full text-sm" data-testid="customer-states">
           <thead>
             <tr className="border-b border-line">
               <th className={th}>State</th>
-              <th className={cn(th, "text-right")}>Customers</th>
+              <th className={cn(th, "text-right")}>Trade partners</th>
               {allTypes.map((t) => (
                 <th key={t} className={cn(th, "text-right")}>
                   {t}s

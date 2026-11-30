@@ -63,7 +63,7 @@ function CustomerRow({ customer, lens, districtName }: { customer: CustomerEntit
         <p className="text-[0.6875rem] leading-4">{team.length ? team.map((t) => `${t.label}: ${customer.team[t.key]}`).join(" · ") : "No sales team named in the sheet"}</p>
         {customer.dealerSales ? (
           <p className="mt-0.5 text-[0.6875rem] leading-4 text-ink" data-testid="customer-dealer-sales">
-            Also in the West Bengal dealer list as {customer.dealerSales.dealerName}: {customer.dealerSales.period} sales <strong className="font-semibold">{formatVolume(customer.dealerSales.volume)}</strong>
+            Also in the West Bengal trade partner list as {customer.dealerSales.dealerName}: {customer.dealerSales.period} sales <strong className="font-semibold">{formatVolume(customer.dealerSales.volume)}</strong>
           </p>
         ) : null}
       </div>
@@ -88,7 +88,7 @@ function LookupState({ lookup, children }: { lookup: Lookup<CustomerPayload>; ch
     return (
       <div className="space-y-2" data-testid="customer-error">
         <p role="alert" className="text-xs text-warn-ink">
-          {lookup.signedOut ? "Your sign-in has expired. Reload the page to sign in again." : "The customers could not be loaded."}
+          {lookup.signedOut ? "Your sign-in has expired. Reload the page to sign in again." : "The trade partners could not be loaded."}
         </p>
         <button type="button" onClick={lookup.retry} className="rounded-lg bg-primary-soft px-3 py-1.5 text-xs font-semibold text-primary-ink">
           Retry
@@ -139,7 +139,7 @@ export function CustomerDetails({ lens, manifest, view, level, district, block, 
     return (
       <section aria-label="Details" tabIndex={0} className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto text-sm leading-6" data-testid="globe-details" data-lens={lens.id}>
         <div>
-          <h2 className="text-xl font-semibold tracking-tight text-ink">Customers across India</h2>
+          <h2 className="text-xl font-semibold tracking-tight text-ink">Trade partners across India</h2>
           <p className="text-ink-muted">
             {n(c.total)} in {plural(c.districts, { one: "district", many: "districts" })} of {plural(c.states, { one: "state", many: "states" })}, from {manifest.meta.fileName}.
           </p>
@@ -147,13 +147,13 @@ export function CustomerDetails({ lens, manifest, view, level, district, block, 
         <BigNumbers items={[{ value: c.total.toLocaleString("en-IN"), label: lens.noun.many }, ...typeTiles(manifest.meta.types)]} />
         {c.notes > 0 ? (
           <div className="rounded-xl bg-[#eda100]/10 p-3 text-xs leading-5 text-ink" data-testid="customer-nb-pointer">
-            <strong className="font-semibold">NB:</strong> some firm names appear in both this list and the West Bengal dealer list, or twice in this list. Every row is kept.{" "}
+            <strong className="font-semibold">NB:</strong> some firm names appear in both this list and the West Bengal trade partner list, or twice in this list. Every row is kept.{" "}
             <button type="button" onClick={onShowNotes} className="font-semibold text-primary-ink underline-offset-2 hover:underline">
               See the NB box ↓
             </button>
           </div>
         ) : null}
-        <RankedList title="States · most customers first (customers · districts)" rows={stateRows} onSelect={onSelectDistrict} disabled={disabled} />
+        <RankedList title="States · most trade partners first (trade partners · districts)" rows={stateRows} onSelect={onSelectDistrict} disabled={disabled} />
       </section>
     );
   }
@@ -167,12 +167,12 @@ export function CustomerDetails({ lens, manifest, view, level, district, block, 
           <p className="text-xs font-semibold text-ink-muted">State</p>
           <h2 className="text-xl font-semibold tracking-tight text-ink">{district.name}</h2>
           <p className="text-ink-muted">
-            {n(s?.count ?? 0)} in {plural(districts.length, { one: "district", many: "districts" })}. Only districts with a customer are drawn.
+            {n(s?.count ?? 0)} in {plural(districts.length, { one: "district", many: "districts" })}. Only districts with a trade partner are drawn.
           </p>
         </div>
         <BigNumbers items={[{ value: (s?.count ?? 0).toLocaleString("en-IN"), label: lens.noun.many }, ...typeTiles(s?.types ?? {})]} />
         <RankedList
-          title="Districts · most customers first"
+          title="Districts · most trade partners first"
           rows={[...districts]
             .sort((a, b) => (placeOf(b.id)?.count ?? 0) - (placeOf(a.id)?.count ?? 0) || a.name.localeCompare(b.name))
             .map((b) => {
@@ -217,7 +217,7 @@ export function CustomerDetails({ lens, manifest, view, level, district, block, 
             const sorted = [...customers].sort((a, b) => a.type.localeCompare(b.type) * -1 || a.firm.localeCompare(b.firm) || a.sourceRow - b.sourceRow);
             return (
               <div>
-                <h3 className="text-xs font-semibold text-ink-muted">Customers · distributors first, then by name</h3>
+                <h3 className="text-xs font-semibold text-ink-muted">Trade partners · distributors first, then by name</h3>
                 <ul className="mt-1 divide-y divide-line" data-testid="customer-list">
                   {sorted.map((c) => (
                     <CustomerRow key={c.id} customer={c} lens={lens} districtName={block.name} />

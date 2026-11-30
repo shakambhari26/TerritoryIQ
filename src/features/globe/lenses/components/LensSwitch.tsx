@@ -38,7 +38,7 @@ export function LensSwitch({ lenses, active, onChange, badges }: { lenses: reado
   const current = lenses.find((l) => l.id === active) ?? lenses[0];
   return (
     <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2" data-testid="globe-lens-switch">
-      <div role="group" aria-label="What the map shows" className="inline-flex rounded-xl bg-surface p-1 shadow-card ring-1 ring-line">
+      <div role="group" aria-label="What the map shows" className="inline-flex max-w-full flex-wrap gap-1 rounded-xl bg-surface p-1 shadow-card ring-1 ring-line">
         {lenses.map((lens) => {
           const on = lens.id === active;
           return (
@@ -49,7 +49,7 @@ export function LensSwitch({ lenses, active, onChange, badges }: { lenses: reado
               onClick={() => onChange(lens.id)}
               data-lens={lens.id}
               className={cn(
-                "inline-flex h-10 items-center gap-2 rounded-lg px-3.5 text-sm font-semibold transition",
+                "inline-flex h-10 items-center gap-2 whitespace-nowrap rounded-lg px-3.5 text-sm font-semibold transition",
                 on ? "bg-primary text-white shadow-float" : "text-ink hover:bg-primary-soft hover:text-primary-ink",
               )}
             >

@@ -66,11 +66,11 @@ export const SALES_LENS: TeamLens = {
 export const DEALER_LENS: NetworkLens = {
   id: "dealers",
   kind: "network",
-  label: "Dealers",
-  question: "How many dealers each place has, and where to add one.",
-  colourHint: "Red means no dealer yet: a gap to fill.",
+  label: "Trade partners – West Bengal",
+  question: "How many trade partners each place in West Bengal has, and where to add one.",
+  colourHint: "Red means no trade partner yet: a gap to fill.",
   file: "dealers.json",
-  noun: { one: "dealer", many: "dealers" },
+  noun: { one: "trade partner", many: "trade partners" },
   employeeLabel: "Primary sales",
   pinColour: "#5b21b6",
 };
@@ -78,10 +78,10 @@ export const DEALER_LENS: NetworkLens = {
 export const CUSTOMER_LENS: CustomerLens = {
   id: "customers",
   kind: "customers",
-  label: "Customers",
-  question: "Where our dealers and distributors are across India.",
-  colourHint: "Darker means more customers.",
-  noun: { one: "customer", many: "customers" },
+  label: "Trade partners – Pan India",
+  question: "Where the dealers and distributors are across India.",
+  colourHint: "Darker means more trade partners.",
+  noun: { one: "trade partner", many: "trade partners" },
   typeColours: { Dealer: "#5b21b6", Distributor: "#0f766e" },
 };
 

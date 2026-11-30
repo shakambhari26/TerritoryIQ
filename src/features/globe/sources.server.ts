@@ -18,8 +18,8 @@ import type { DataSource } from "./types";
  */
 
 const LAYER_FILES: Array<{ id: string; layer: string; file: string; noun: string }> = [
-  { id: "dealers", layer: "Dealers", file: "dealers.json", noun: "dealers" },
-  { id: "customers", layer: "Customers", file: "customer-list.json", noun: "customers" },
+  { id: "dealers", layer: "Trade partners – West Bengal", file: "dealers.json", noun: "trade partners" },
+  { id: "customers", layer: "Trade partners – Pan India", file: "customer-list.json", noun: "trade partners" },
 ];
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
