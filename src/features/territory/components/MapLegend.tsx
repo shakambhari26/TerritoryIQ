@@ -2,8 +2,7 @@
 
 import { useId, useState } from "react";
 import { cn } from "@/lib/cn";
-import { REFERENCE_LIST_NOTE } from "../format";
-import { CLUSTER_COLOR, PIN_COLOR, SELECTED, legendItems, type MapLayerMode } from "../map-style";
+import { CLUSTER_COLOR, PIN_COLOR, SELECTED, legendItems } from "../map-style";
 import type { BoundaryLayerMeta } from "../types";
 
 export interface MapCoverage {
@@ -50,8 +49,8 @@ const keepOffMap = {
  * layer on the map and is built from the same specs the map draws. The map decides whether it is open (see GeoMap: open on a
  * wide map unless a marker would sit under it, or as the reader chose) and reserves the room it needs (see map-layout.ts).
  */
-export function MapKey({ layerMode, pins, open, compact, onToggle }: { layerMode: MapLayerMode; pins?: PinLegend | null; open: boolean; compact: boolean; onToggle: () => void }) {
-  const items = legendItems(layerMode);
+export function MapKey({ pins, open, compact, onToggle }: { pins?: PinLegend | null; open: boolean; compact: boolean; onToggle: () => void }) {
+  const items = legendItems();
   const keyId = useId();
   const toggle = (
     <button
@@ -86,6 +85,7 @@ export function MapKey({ layerMode, pins, open, compact, onToggle }: { layerMode
     <div data-testid="map-key" className={cn("absolute bottom-3 z-[15] max-w-[calc(100%-1.5rem)]", compact ? "right-3" : "left-3")} {...keepOffMap}>
       {open ? (
         <div className="relative w-fit max-w-[14.5rem] rounded-xl border border-line/60 bg-surface py-2 pl-2.5 pr-7 text-[0.6875rem] leading-4 text-ink-muted shadow-float">
+          <p className="mb-1.5 font-semibold text-ink">People working in a place</p>
           <ul id={keyId} className="flex flex-col items-start gap-y-1" aria-label="Map legend" data-testid="legend-items">
             {items.map((item) => (
               <li key={item.key} className="flex items-center gap-1.5" title={item.title}>
@@ -166,8 +166,8 @@ export function MapLegend({
       </div>
       <div id={panelId} hidden={!open} data-testid="map-about" className="space-y-1 rounded-lg bg-surface-muted/60 px-3 py-2 text-xs leading-5">
         <p>
-          Each outline links a block in the reference list to a community-drawn boundary by exact name, and none has been reviewed. They are
-          indicative, not an authoritative depiction of any border.
+          The outlines are the same ones the Globe draws: community-drawn boundaries, checked when the Globe&apos;s data was built but not
+          reviewed by anyone. They are indicative, not an authoritative depiction of any border.
         </p>
         {pins ? (
           <p data-testid="legend-pins-note">
@@ -178,10 +178,9 @@ export function MapLegend({
           <p data-testid="map-coverage" className="border-l-2 border-warn pl-2">
             <strong className="font-semibold text-ink">Coverage is not complete.</strong>{" "}
             {meta
-              ? `${coverage.blocksDrawn} of ${coverage.blocksTotal} blocks in the current reference list have provisional outlines, and ${coverage.districtsDrawn} of ${coverage.districtsTotal} districts; the rest show as dotted gaps, which are missing geography and not unallocated areas. `
-              : `No outlines are loaded for the ${coverage.blocksTotal} blocks in the current reference list or its ${coverage.districtsTotal} districts. `}
-            No ward or urban-body boundaries are drawn (Kolkata and Howrah wards have no source), and no outline has been checked against an authoritative source.{" "}
-            <span data-testid="map-reference-note">{REFERENCE_LIST_NOTE}</span>
+              ? `${coverage.blocksDrawn} of ${coverage.blocksTotal} places have provisional outlines, and ${coverage.districtsDrawn} of ${coverage.districtsTotal} districts; the rest (mostly town and municipal areas) show as dotted gaps, which are missing geography: their people are still listed. `
+              : `No outlines are loaded for the ${coverage.blocksTotal} places or their ${coverage.districtsTotal} districts. `}
+            No outline has been checked against an authoritative source. The places and people are the Globe&apos;s, from the area-mapping sheet with the team changes saved on the Globe.
           </p>
         ) : null}
       </div>

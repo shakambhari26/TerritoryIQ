@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { LEADER_MAX } from "../../src/features/territory/map-layout.ts";
+import { teamPeople } from "../../src/features/territory/people.ts";
 import { dataset, launch, openPage, skipReason, startServer, type Server } from "./harness.mts";
 
 /**
@@ -14,15 +15,24 @@ import { dataset, launch, openPage, skipReason, startServer, type Server } from 
 // The thresholds sit just under what the second redesign measured (the first redesign measured 579 px and 35% on the
 // desktop and 335 px and 21% on the laptop, and the first map 517 px and 28%, 253 px and 11%), so a change that shrinks the
 // state or the map fails here. `minState` is the state's own height on screen.
-const VIEWPORTS: Array<{ name: string; width: number; height: number; minMapHeight: number; minArea: number; minState: number; minLabels: number }> = [
+//
+// Two minimums for district names. `minNamesBare` is with the representative pins hidden: the names against the geometry,
+// the map's size and its furniture alone, and it keeps the earlier minimums. `minLabels` is with the pins shown (the
+// default), where a name that would sit under a pin gives way to a dot. On the Globe's team every sheet row is placed, so
+// each sales territory's ASM pin sits on the place nearest the middle of all its rows (representatives.ts territoryPins),
+// which for most territories is near the middle of the district of the same name, where that district's name goes too.
+// Measured on the Globe's data (the map, the state and its share unchanged at 607/411/826/591 px, 37.7/28.8/50.9/53.4%):
+// 23, 18, 23 and 22 names with the pins shown, 23, 22, 23 and 23 with them hidden. So the laptop and phone minimums with
+// pins shown sit at what is measured; every district is still named or marked with a dot at every size.
+const VIEWPORTS: Array<{ name: string; width: number; height: number; minMapHeight: number; minArea: number; minState: number; minLabels: number; minNamesBare: number }> = [
   // Desktop and laptop keep their original minimums: the light-theme redesign measures 607 and 411 px maps, states 563 and 367 px tall
   // and filling 37.7% and 28.8% of the map, all above them. The tablet and the phone are the two rows that moved: the map sits in a
   // padded white card (12 px narrower on a phone, where the fit is limited by width because the zoom column takes a strip), so the
   // state fills a little less (50.9% and 53.4% measured, 694 and 408 px tall). Each minimum sits just under what is measured.
-  { name: "desktop", width: 1440, height: 900, minMapHeight: 590, minArea: 0.37, minState: 540, minLabels: 23 },
-  { name: "laptop", width: 1280, height: 720, minMapHeight: 385, minArea: 0.27, minState: 340, minLabels: 21 },
-  { name: "tablet", width: 820, height: 1180, minMapHeight: 810, minArea: 0.5, minState: 680, minLabels: 23 },
-  { name: "phone", width: 390, height: 844, minMapHeight: 580, minArea: 0.53, minState: 405, minLabels: 23 },
+  { name: "desktop", width: 1440, height: 900, minMapHeight: 590, minArea: 0.37, minState: 540, minLabels: 23, minNamesBare: 23 },
+  { name: "laptop", width: 1280, height: 720, minMapHeight: 385, minArea: 0.27, minState: 340, minLabels: 18, minNamesBare: 21 },
+  { name: "tablet", width: 820, height: 1180, minMapHeight: 810, minArea: 0.5, minState: 680, minLabels: 23, minNamesBare: 23 },
+  { name: "phone", width: 390, height: 844, minMapHeight: 580, minArea: 0.53, minState: 405, minLabels: 22, minNamesBare: 23 },
 ];
 
 interface R {
@@ -228,7 +238,8 @@ describe("the map's cartography at desktop, laptop, tablet and phone sizes", { s
 
       // Names, markers and furniture.
       assert.ok(m.labels + m.hidden === 23, `every district is named or marked with a dot (${m.labels} + ${m.hidden})`);
-      // Measured on the production build: the first three name every district, the laptop's short map leaves two to a dot.
+      // Measured on the Globe's team (see VIEWPORTS): desktop and tablet name every district; the laptop's short map and the
+      // phone leave a few to a dot where a territory pin sits on the district's name.
       assert.ok(m.labels >= v.minLabels, `${m.labels} district names are drawn; at least ${v.minLabels} should be`);
       assert.deepEqual(m.labelLabel, [], "names overlap each other");
       assert.deepEqual(m.labelMarker, [], "a name is under a marker");
@@ -257,6 +268,18 @@ describe("the map's cartography at desktop, laptop, tablet and phone sizes", { s
       assert.equal(m.about.visible, false, "and its text is not on screen");
       assert.equal(m.grid, 0, "the grid is hidden by default");
       assert.equal(m.gridPressed, "false", "and its toggle says so");
+
+      // With the pins hidden, only geometry, size and furniture decide: the names keep their earlier minimum, still clean.
+      await page.locator('[data-testid="pins-toggle"]').click();
+      await page.waitForTimeout(900);
+      const bare = await measure(page);
+      assert.equal(bare.markers, 0);
+      assert.ok(bare.labels + bare.hidden === 23, `without pins every district is named or marked (${bare.labels} + ${bare.hidden})`);
+      assert.ok(bare.labels >= v.minNamesBare, `${bare.labels} district names without pins; at least ${v.minNamesBare} should be`);
+      assert.ok(bare.labels >= m.labels, "hiding the pins never costs a name");
+      assert.deepEqual(bare.labelLabel, [], "without pins, names overlap each other");
+      assert.deepEqual(bare.labelFurniture, [], "without pins, a name is under a control or the chip");
+      assert.deepEqual(bare.labelsOutside, [], "without pins, a name pokes outside the map");
 
       assert.deepEqual([...hosts], [new URL(server.baseUrl).host], "no request leaves localhost");
       assert.deepEqual(errors, []);
@@ -330,13 +353,15 @@ describe("the map's cartography at desktop, laptop, tablet and phone sizes", { s
         return { strip: strip.getBoundingClientRect().height, map: document.querySelector('[data-testid="geo-map"]')!.getBoundingClientRect().height };
       });
     assert.equal(await page.locator('[data-testid="map-hint"]').count(), 1, "the hint shows on first load");
+    assert.match(await page.locator('[data-testid="map-hint"]').innerText(), /^Red means few people: hire there\. Click a district/);
     assert.equal(await page.locator('[data-testid="map-summary"]').count(), 0);
     const before = await sizes();
     await page.getByRole("button", { name: "Zoom in", exact: true }).click();
     await page.waitForTimeout(500);
     assert.equal(await page.locator('[data-testid="map-hint"]').count(), 0, "the hint is gone once the map has been used");
     const summary = await page.locator('[data-testid="map-summary"]').innerText();
-    assert.match(summary, /West Bengal: \d+ of 345 blocks in the reference list and \d+ of 23 districts have provisional outlines/);
+    const s = teamPeople(data).summary;
+    assert.equal(summary.replace(/\s+/g, " ").trim(), `West Bengal: ${s.people} people in ${s.places} places. ${s.byBand.low} places have only 1–2 people (red): hire there first.`);
     const after = await sizes();
     assert.ok(Math.abs(after.strip - before.strip) < 1, `the strip keeps its height (${before.strip} -> ${after.strip})`);
     assert.ok(Math.abs(after.map - before.map) < 1, `so the map does not resize (${before.map} -> ${after.map})`);
@@ -378,7 +403,8 @@ describe("the map's cartography at desktop, laptop, tablet and phone sizes", { s
 
       // Reach each from the keyboard, the way a keyboard user does, and read the focus ring the browser draws.
       for (const [before, key, target, label] of [
-        [page.getByRole("button", { name: "Data quality", exact: true }), "Tab", "pins-toggle", "Representatives"],
+        // At the state overview the toolbar holds no Back button and no breadcrumb button, so the pins toggle is the stop before the search.
+        [page.locator('[data-testid="map-search"] input[type="search"]'), "Shift+Tab", "pins-toggle", "Representatives"],
         // The map is the next stop after the toolbar, so Shift+Tab from it lands on the last toolbar control.
         [page.locator('[data-testid="geo-map"]'), "Shift+Tab", "details-toggle", "details"],
       ] as const) {
@@ -441,20 +467,23 @@ describe("the map's cartography at desktop, laptop, tablet and phone sizes", { s
     }
   });
 
-  it("nothing calls the block total official, and the reference-list caveat is on the map, the details panel and the overview", async () => {
+  it("nothing calls the places or the outlines official: the map, its disclosure and the overview say they are provisional", async () => {
+    const places = data.features.filter((f) => f.kind === "block");
+    const drawn = places.filter((f) => f.boundary).length;
+    const officialWording = /\bofficial (blocks?|places?|total|outlines?)\b/i;
     const { page, context } = await open(1440, 900);
     await page.locator('[data-testid="map-about-toggle"]').click();
-    const text = await page.locator("body").innerText();
-    assert.equal(/official blocks?/i.test(text.replace(/Official block · LGD code/g, "")), false, "no 'official blocks' wording on the workspace");
-    assert.match(await page.locator('[data-testid="map-reference-note"]').innerText(), /not been independently verified as the complete official total/);
-    assert.match(text, /blocks in the reference list and \d+ districts have provisional outlines/);
-    assert.match(text, /The block total has not been independently verified as the official total/);
-    assert.match(await page.getByRole("button", { name: "Blocks (345)", exact: true }).innerText(), /Blocks \(345\)/);
+    const text = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+    assert.equal(officialWording.test(text), false, "no 'official places' or 'official total' wording on the workspace");
+    assert.ok(text.includes(`${drawn} of ${places.length} places have provisional outlines`), "the disclosure counts the Globe's places and calls their outlines provisional");
+    assert.match(text, /No outline has been checked against an authoritative source/);
+    assert.match(text, /indicative, not an authoritative depiction of any border/);
+    assert.match(await page.locator('[data-testid="map-provisional"]').innerText(), /Provisional boundaries/);
     await page.goto(`${server.baseUrl}/`, { waitUntil: "networkidle" });
-    const overview = await page.locator("body").innerText();
-    assert.equal(/official blocks?/i.test(overview), false, "no 'official blocks' wording on the overview");
-    assert.match(await page.locator('[data-testid="reference-list-note"]').innerText(), /not been independently verified as the complete official total/);
-    assert.match(await page.locator('[data-testid="kpi-outlined"]').innerText(), /blocks in the current reference list/);
+    const overview = (await page.locator("body").innerText()).replace(/\s+/g, " ");
+    assert.equal(officialWording.test(overview), false, "no 'official places' wording on the overview");
+    assert.match(await page.locator('[data-testid="panel-provenance"]').innerText(), /provisional, not official boundaries/);
+    assert.match((await page.locator('[data-testid="kpi-places"]').innerText()).replace(/\s+/g, " "), new RegExp(`${drawn} drawn on the map`));
     await context.close();
   });
 });

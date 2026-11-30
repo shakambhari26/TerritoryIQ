@@ -65,16 +65,31 @@ export type UnitFlag =
   /** One or more slot cells hold only whitespace (treated as blank). */
   | "whitespace-only-cells";
 
+/**
+ * A manager the team sheet lists over a place (GM, DGM, AGM, Consultant, …: see MANAGER_ROLES in
+ * features/globe/staffing.ts). Shown, never counted in a headcount, so kept apart from `slots`.
+ */
+export interface ManagerSlot {
+  /** A manager role key, e.g. `GM`. */
+  role: string;
+  /** 1-based position within the role (GM 1, GM 2). */
+  slot: number;
+  status: SlotStatus;
+  names: string[];
+}
+
 export interface TerritoryUnit {
   /** Internal ID, e.g. `TU-001`. Stable across re-reads of the same workbook. */
   id: string;
-  /** Workbook row number (header is row 1). */
+  /** Workbook row number. */
   sourceRow: number;
   salesTerritoryId: string;
   /** Block or area label exactly as written (not trimmed or normalised). */
   blockLabel: string;
-  /** Non-blank slots only. Absent slots are blank. */
+  /** Non-blank slots of the working team (ASM, Primary, Secondary, DSO). Absent slots are blank. */
   slots: StaffSlot[];
+  /** Managers listed for this row (team sheets with designations only). */
+  managers?: ManagerSlot[];
   flags: UnitFlag[];
 }
 
@@ -110,12 +125,12 @@ export interface GeoFeature {
 
 export interface BoundaryLink {
   source: "osm";
-  /** OpenStreetMap relation ID. */
-  relationId: number;
+  /** OpenStreetMap relation ID, when the source records one (the globe's validated outlines do not). */
+  relationId: number | null;
   /** Name carried by the source feature. */
   sourceName: string;
   /** How the source feature was tied to the official unit. */
-  basis: "lgd-district-code" | "name-and-district-containment";
+  basis: "lgd-district-code" | "name-and-district-containment" | "globe-validated-outline";
 }
 
 export type MatchTier = "T1" | "T2" | "T3" | "T4";
@@ -189,6 +204,12 @@ export interface DatasetMeta {
   workbook: SourceFileRecord & { dataRows: number };
   lgdDistricts: SourceFileRecord & { reportGenerated: string };
   lgdBlocks: SourceFileRecord & { reportGenerated: string; villageRows: number };
+  /**
+   * Where the rows and places came from. `globe-team`: the team in force on the Globe (the area-mapping build with the
+   * newest saved team version applied), so the Workspace and Overview show exactly what the Globe shows. Rows that share
+   * a place are combined there, as on the Globe, and are not a conflict.
+   */
+  source?: GlobeTeamSource;
   /** How the crosswalk was produced, so counts can be reproduced. */
   matching: {
     protocol: string;
@@ -198,6 +219,21 @@ export interface DatasetMeta {
     weakRows: number;
     noneRows: number;
   };
+}
+
+export interface GlobeTeamSource {
+  kind: "globe-team";
+  /** The saved team version in force; 0 = as built from the area-mapping sheet. */
+  teamVersion: number;
+  /** When that version was saved (null for the sheet as built). */
+  teamSavedAt: string | null;
+  /** What that version changed, in words (null for the sheet as built). */
+  teamSummary: string | null;
+  /** When the area-mapping build ran. */
+  builtAt: string;
+  /** Rows in the sheet, and how many of them are placed on the map. */
+  sheetRows: number;
+  placedRows: number;
 }
 
 export interface TerritoryDataset {

@@ -3,17 +3,16 @@
 import { useDeferredValue, useId, useMemo, useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { cn } from "@/lib/cn";
-import { LINK_LABEL, formatCount } from "../format";
+import { formatCount } from "../format";
 import type { TerritoryModel } from "../model";
-import { ALLOCATION_STATES, ALLOCATION_STATE_LABEL, type AllocationState, type Selection } from "../types";
-import { StateChip } from "./state-style";
+import { BAND_WORDS, STAFF_BANDS, type BandKey, type TeamPeople } from "../people";
+import { STAFF_ROLES, type Selection } from "../types";
+import { BandChip } from "./BandBar";
 import { buttonClass, inputClass } from "./ui";
-
-type Mode = "rows" | "blocks";
-type OutlineFilter = "any" | "with" | "without";
 
 interface AreaListProps {
   model: TerritoryModel;
+  team: TeamPeople;
   selection: Selection;
   shapeIds: ReadonlySet<string>;
   layerReady: boolean;
@@ -21,170 +20,141 @@ interface AreaListProps {
 }
 
 interface Item {
-  key: string;
-  selection: NonNullable<Selection>;
-  title: string;
-  subtitle: string;
-  state: AllocationState;
+  id: string;
+  name: string;
+  district: string;
+  districtId: string | null;
+  people: number;
+  vacancies: number;
+  band: BandKey | null;
   outline: boolean;
   haystack: string;
-  territoryId: string | null;
 }
 
 /**
- * The polygon-independent way to find and select areas. It lists every
- * workbook row and every official block whether or not a boundary exists, and
- * says plainly which have none, so the work does not depend on the map.
+ * Every place the Globe lists, fewest people first, whether or not it has an outline on the map: the way to find a place
+ * by name, district or person, or to list every place in one colour (the Globe's "Find places by number of people").
  */
-export function AreaList({ model, selection, shapeIds, layerReady, onSelect }: AreaListProps) {
+export function AreaList({ model, team, selection, shapeIds, layerReady, onSelect }: AreaListProps) {
   const uid = useId();
-  const [mode, setMode] = useState<Mode>("rows");
   const [query, setQuery] = useState("");
-  const [state, setState] = useState<AllocationState | "any">("any");
-  const [outline, setOutline] = useState<OutlineFilter>("any");
-  const [territory, setTerritory] = useState("any");
+  const [band, setBand] = useState<BandKey | "any">("any");
+  const [district, setDistrict] = useState("any");
   const deferredQuery = useDeferredValue(query);
 
   const items = useMemo((): Item[] => {
-    if (mode === "rows") {
-      return model.dataset.units.map((unit) => {
-        const link = model.links.get(unit.id)!;
-        const allocation = model.unitAllocation.get(unit.id)!;
-        const territoryLabel = model.territoryById.get(unit.salesTerritoryId)!.label;
-        const names = model.effective.get(unit.id)!.slots.flatMap((s) => s.names).join(" ");
-        return {
-          key: unit.id,
-          selection: { kind: "unit" as const, id: unit.id },
-          title: unit.blockLabel.trim(),
-          subtitle: `${territoryLabel} · row ${unit.sourceRow} · ${LINK_LABEL[link.status].toLowerCase()}`,
-          state: allocation.state,
-          outline: link.featureId ? shapeIds.has(link.featureId) : false,
-          haystack: `${unit.blockLabel} ${territoryLabel} ${names} ${unit.id}`.toLowerCase(),
-          territoryId: unit.salesTerritoryId,
-        };
-      });
-    }
     return model.dataset.features
       .filter((f) => f.kind === "block")
       .map((feature) => {
-        const districtName = model.featureById.get(feature.districtId!)?.name ?? "";
+        const p = team.byPlace.get(feature.id);
+        const districtName = feature.districtId ? (model.featureById.get(feature.districtId)?.name ?? "") : "";
+        const names = p ? [...STAFF_ROLES.flatMap((r) => p.byRole[r]), ...p.managers.map((m) => m.name)].join(" ") : "";
         return {
-          key: feature.id,
-          selection: { kind: "feature" as const, id: feature.id },
-          title: feature.name,
-          subtitle: `${districtName} · LGD ${feature.lgdCode}`,
-          state: model.featureAllocation.get(feature.id)!.state,
+          id: feature.id,
+          name: feature.name,
+          district: districtName,
+          districtId: feature.districtId,
+          people: p?.people ?? 0,
+          vacancies: p?.vacancies ?? 0,
+          band: p?.band.key ?? null,
           outline: shapeIds.has(feature.id),
-          haystack: `${feature.name} ${districtName} ${feature.lgdCode} ${feature.id}`.toLowerCase(),
-          territoryId: null,
+          haystack: `${feature.name} ${districtName} ${names}`.toLowerCase(),
         };
-      });
-  }, [mode, model, shapeIds]);
+      })
+      .sort((a, b) => a.people - b.people || a.district.localeCompare(b.district) || a.name.localeCompare(b.name));
+  }, [model, team, shapeIds]);
+
+  const districts = useMemo(() => model.dataset.features.filter((f) => f.kind === "district").sort((a, b) => a.name.localeCompare(b.name)), [model]);
 
   const filtered = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
-    return items.filter(
-      (item) =>
-        (state === "any" || item.state === state) &&
-        (outline === "any" || (outline === "with") === item.outline) &&
-        (territory === "any" || mode === "blocks" || item.territoryId === territory) &&
-        (q === "" || item.haystack.includes(q)),
-    );
-  }, [items, deferredQuery, state, outline, territory, mode]);
+    return items.filter((item) => (band === "any" || item.band === band) && (district === "any" || item.districtId === district) && (q === "" || item.haystack.includes(q)));
+  }, [items, deferredQuery, band, district]);
 
-  const selectedKey = selection && ((selection.kind === "unit" && mode === "rows") || (selection.kind === "feature" && mode === "blocks")) ? selection.id : null;
+  const selectedId =
+    selection?.kind === "feature" ? selection.id : selection?.kind === "unit" ? (model.links.get(selection.id)?.featureId ?? null) : null;
+  const filtering = band !== "any" || district !== "any" || query !== "";
 
   return (
-    <Card as="section" aria-label="Areas" className="flex flex-col" data-testid="area-list">
-      <header className="space-y-3 border-b border-line px-5 py-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <h2 className="text-sm font-semibold text-ink">Areas</h2>
-          <div role="group" aria-label="List contents" className="inline-flex gap-0.5 rounded-lg bg-surface-muted p-0.5 text-xs font-medium">
-            {(
-              [
-                ["rows", `Workbook rows (${model.dataset.units.length})`],
-                ["blocks", `Blocks (${model.summary.blocks.total})`],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={mode === value}
-                onClick={() => setMode(value)}
-                className={cn("rounded-md px-2.5 py-1.5", mode === value ? "bg-surface font-semibold text-primary-ink shadow-float ring-1 ring-primary/25" : "text-ink-muted hover:text-ink")}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+    <Card as="section" aria-label="Places" className="@container flex flex-col overflow-hidden ring-1 ring-line/60" data-testid="area-list">
+      <header className="space-y-3 border-b border-line/80 px-5 py-4">
+        <div className="min-w-0">
+          <h2 className="text-base font-semibold tracking-tight text-ink">Find a place</h2>
+          <p className="text-xs text-ink-muted">Every place, fewest people first. Search by place, district or a person’s name.</p>
         </div>
-        <div>
-          <label htmlFor={`${uid}-q`} className="sr-only">
-            Search areas, territories or people
-          </label>
-          <input
-            id={`${uid}-q`}
-            type="search"
-            className={inputClass}
-            placeholder={mode === "rows" ? "Search block, territory or person" : "Search block or district"}
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            autoComplete="off"
-          />
+        <div role="group" aria-label="Show places by people" className="flex flex-wrap gap-1.5" data-testid="band-filter">
+          <button
+            type="button"
+            aria-pressed={band === "any"}
+            onClick={() => setBand("any")}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition",
+              band === "any" ? "border-ink bg-ink text-white" : "border-line bg-white text-ink hover:border-line-strong",
+            )}
+          >
+            All places <span className="tabular-nums opacity-80">{formatCount(items.length)}</span>
+          </button>
+          {STAFF_BANDS.map((b) => (
+            <button
+              key={b.key}
+              type="button"
+              aria-pressed={band === b.key}
+              onClick={() => setBand(band === b.key ? "any" : b.key)}
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium transition",
+                band === b.key ? "border-ink bg-ink text-white" : "border-line bg-white text-ink hover:border-line-strong",
+              )}
+            >
+              <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: b.colour }} />
+              {BAND_WORDS[b.key]} <span className="tabular-nums opacity-80">{formatCount(team.summary.byBand[b.key])}</span>
+            </button>
+          ))}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label htmlFor={`${uid}-state`} className="sr-only">
-              Filter by allocation state
+        <div className="grid gap-2 @xl:grid-cols-[minmax(0,1fr)_14rem]">
+          <div className="relative">
+            <label htmlFor={`${uid}-q`} className="sr-only">
+              Search places, districts or people
             </label>
-            <select id={`${uid}-state`} className={inputClass} value={state} onChange={(e) => setState(e.target.value as AllocationState | "any")}>
-              <option value="any">Any state</option>
-              {ALLOCATION_STATES.map((s) => (
-                <option key={s} value={s}>
-                  {ALLOCATION_STATE_LABEL[s]}
+            <svg aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="16" height="16" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-subtle" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+              <circle cx="8.5" cy="8.5" r="5.5" />
+              <path d="m13 13 4 4" />
+            </svg>
+            <input
+              id={`${uid}-q`}
+              type="search"
+              className={cn(inputClass, "h-10 pl-9")}
+              placeholder="Search a place, district or person"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              autoComplete="off"
+            />
+          </div>
+          <div>
+            <label htmlFor={`${uid}-district`} className="sr-only">
+              Filter by district
+            </label>
+            <select id={`${uid}-district`} className={cn(inputClass, "h-10")} value={district} onChange={(e) => setDistrict(e.target.value)}>
+              <option value="any">All districts</option>
+              {districts.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
                 </option>
               ))}
             </select>
           </div>
-          <div>
-            <label htmlFor={`${uid}-outline`} className="sr-only">
-              Filter by boundary availability
-            </label>
-            <select id={`${uid}-outline`} className={inputClass} value={outline} onChange={(e) => setOutline(e.target.value as OutlineFilter)}>
-              <option value="any">Outline: any</option>
-              <option value="with">Has an outline</option>
-              <option value="without">No boundary available</option>
-            </select>
-          </div>
-          {mode === "rows" ? (
-            <div className="col-span-2">
-              <label htmlFor={`${uid}-territory`} className="sr-only">
-                Filter by sales territory
-              </label>
-              <select id={`${uid}-territory`} className={inputClass} value={territory} onChange={(e) => setTerritory(e.target.value)}>
-                <option value="any">All sales territories</option>
-                {model.dataset.salesTerritories.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : null}
         </div>
         <div className="flex items-center justify-between gap-2 text-xs text-ink-muted">
           <p role="status" data-testid="area-count">
-            Showing {formatCount(filtered.length)} of {formatCount(items.length)}
-            {!layerReady ? " · boundary layer not loaded" : ""}
+            Showing {formatCount(filtered.length)} of {formatCount(items.length)} places
+            {!layerReady ? " · outlines not loaded" : ""}
           </p>
-          {state !== "any" || outline !== "any" || territory !== "any" || query !== "" ? (
+          {filtering ? (
             <button
               type="button"
               className={buttonClass}
               onClick={() => {
-                setState("any");
-                setOutline("any");
-                setTerritory("any");
+                setBand("any");
+                setDistrict("any");
                 setQuery("");
               }}
             >
@@ -194,32 +164,41 @@ export function AreaList({ model, selection, shapeIds, layerReady, onSelect }: A
         </div>
       </header>
 
-      <ul className="max-h-[26rem] divide-y divide-line overflow-y-auto" data-testid="area-items">
+      <ul className="max-h-[26rem] space-y-1 overflow-y-auto p-2" data-testid="area-items">
         {filtered.map((item) => (
-          <li key={item.key}>
+          <li key={item.id}>
             <button
               type="button"
-              aria-current={selectedKey === item.key ? "true" : undefined}
-              data-area-id={item.key}
-              data-state={item.state}
-              onClick={() => onSelect(item.selection)}
+              aria-current={selectedId === item.id ? "true" : undefined}
+              data-area-id={item.id}
+              data-band={item.band ?? "none"}
+              onClick={() => onSelect({ kind: "feature", id: item.id })}
               className={cn(
-                "flex w-full items-start justify-between gap-3 px-5 py-2.5 text-left hover:bg-canvas",
-                selectedKey === item.key && "bg-primary-soft shadow-[inset_3px_0_0_var(--color-primary)] hover:bg-primary-soft",
+                "group flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition hover:bg-primary-soft/50",
+                selectedId === item.id && "bg-primary-soft ring-1 ring-primary/25 hover:bg-primary-soft",
               )}
             >
-              <span className="min-w-0">
-                <span className="block truncate text-sm font-medium text-ink">{item.title}</span>
-                <span className="block truncate text-xs text-ink-muted">
-                  {item.subtitle}
-                  {item.outline ? "" : " · no boundary"}
+              <span className="flex min-w-0 items-center gap-3">
+                <span aria-hidden="true" className="h-8 w-1 shrink-0 rounded-full" style={{ background: STAFF_BANDS.find((b) => b.key === item.band)?.colour ?? "#8796b0" }} />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold text-ink group-hover:text-primary-ink">{item.name}</span>
+                  <span className="block truncate text-xs text-ink-muted">
+                    {item.district} · {item.people} {item.people === 1 ? "person" : "people"}
+                    {item.vacancies > 0 ? ` · ${item.vacancies} vacant` : ""}
+                    {item.outline ? "" : " · no outline on the map"}
+                  </span>
                 </span>
               </span>
-              <StateChip state={item.state} />
+              <BandChip band={item.band} />
             </button>
           </li>
         ))}
-        {filtered.length === 0 ? <li className="px-5 py-6 text-sm text-ink-muted">Nothing matches these filters.</li> : null}
+        {filtered.length === 0 ? (
+          <li className="flex flex-col items-center gap-1 px-5 py-8 text-center text-sm text-ink-muted">
+            <span className="font-medium text-ink">Nothing matches.</span>
+            <span className="text-xs">Try another word, or reset the filters.</span>
+          </li>
+        ) : null}
       </ul>
     </Card>
   );

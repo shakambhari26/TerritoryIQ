@@ -1,4 +1,5 @@
 import type { ServerManifest, ServerRecord } from "../server-types.ts";
+import { ROLE_ORDER } from "../staffing.ts";
 import type { PeopleChanges, PlaceRef } from "../team-types.ts";
 
 /**
@@ -43,8 +44,8 @@ function peopleOf(roster: Roster): { people: Map<string, Person>; vacancies: num
   return { people, vacancies };
 }
 
-const ROLE_ORDER = ["ASM", "PRIMARY", "SECONDARY", "DSO"];
-const sortedRoles = (roles: Set<string>) => [...roles].sort((a, b) => ROLE_ORDER.indexOf(a) - ROLE_ORDER.indexOf(b) || a.localeCompare(b));
+const rank = (role: string) => ((ROLE_ORDER as readonly string[]).includes(role) ? (ROLE_ORDER as readonly string[]).indexOf(role) : ROLE_ORDER.length);
+const sortedRoles = (roles: Set<string>) => [...roles].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 
 export function peopleChanges(base: Pick<ServerManifest, "blocks" | "districts">, before: Roster, after: Roster): PeopleChanges {

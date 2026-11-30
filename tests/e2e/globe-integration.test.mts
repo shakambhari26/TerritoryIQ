@@ -8,13 +8,16 @@ import { mergeLayer } from "../../src/features/globe/layer-merge.ts";
 import { projectManifest } from "../../src/features/globe/overlay-projection.server.ts";
 import type { ServerManifest } from "../../src/features/globe/server-types.ts";
 import type { GlobeManifest, GlobeOverlay } from "../../src/features/globe/types.ts";
+import { datasetFromGlobe } from "../../src/features/territory/from-globe.server.ts";
+import { teamPeople } from "../../src/features/territory/people.ts";
 import { browserPath, runAxe, skipReason, startServer, type Server } from "./harness.mts";
 
 /**
  * Phase 1 of the globe integration, in a real browser: the permanent /globe route, the redirect from the old
  * /globe-prototype, the navigation entry and its single active link, the hand-off to the 2D workspace by ID (and
- * that it survives a missing WebGL or a failed outline request), and that the Overview, the Workspace and their
- * boundary route are unchanged and never load Three.js. The globe's own behaviour is in globe.test.mts.
+ * that it survives a missing WebGL or a failed outline request), that the Overview and the Workspace never load
+ * Three.js, and that the Workspace draws the Globe's own validated outline file (the Workspace's older outline route is
+ * gone). The globe's own behaviour is in globe.test.mts.
  */
 const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const GENERATED = path.join(ROOT, "data", "generated");
@@ -63,6 +66,12 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
     await page.goto(`${server.baseUrl}${url}`, { waitUntil: "load" });
     return { page, context, errors };
   }
+
+  /** The Overview's district table: one row per district of the Globe's team that has a place in it. */
+  const overviewDistrictRows = () => {
+    const team = teamPeople(datasetFromGlobe(source, null));
+    return [...team.byDistrict.values()].filter((d) => d.places > 0).length;
+  };
 
   // The district the tests use, a represented block in it that has an outline and a workbook row, and a second such block.
   const district = () => overlay.districts.find((d) => d.name === "Bankura")!;
@@ -334,19 +343,28 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
     }
   });
 
-  it("the Workspace is unchanged: it opens at the state overview, and /geo/boundaries.json is still its own file, byte for byte", async () => {
+  it("the Workspace opens at the state overview and draws the Globe's own validated outline file; the older Workspace route is gone", async () => {
     const { page, context } = await open("/workspace");
+    const layerRequests: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith("/geo/")) layerRequests.push(pathname);
+    });
+    await page.reload({ waitUntil: "load" });
     await workspaceAt(page, "state");
+    await page.locator('path[data-fid^="GD-"]').first().waitFor();
     assert.equal(await page.getByTestId("globe-open-workspace").count(), 0, "the globe's link is not in the workspace");
+    assert.deepEqual([...new Set(layerRequests)], ["/geo/globe-boundaries.json"], "the Workspace draws the Globe's outline file and no other");
+    // The same places: every outline the Globe draws, and only those, is a shape on the Workspace map.
+    assert.equal(await page.locator("path[data-fid]").count(), overlay.districts.filter((d) => d.geometry).length + overlay.blocks.filter((b) => b.geometry).length);
     await context.close();
 
-    const original = await readFile(path.join(GENERATED, "boundaries.json"));
-    const response = await fetch(`${server.baseUrl}/geo/boundaries.json`);
-    assert.equal(response.status, 200);
-    assert.equal(createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex"), createHash("sha256").update(original).digest("hex"));
     const globeLayer = await fetch(`${server.baseUrl}/geo/globe-boundaries.json`);
     assert.equal(globeLayer.status, 200);
     assert.equal(createHash("sha256").update(Buffer.from(await globeLayer.arrayBuffer())).digest("hex"), manifest.meta.inputs["globe-boundaries.json"].sha256, "the globe's own file, validated");
+    const old = await fetch(`${server.baseUrl}/geo/boundaries.json`);
+    assert.equal(old.status, 404, "the Workspace's older outline route was removed");
+    assert.doesNotMatch(await old.text(), /"shapes"/);
   });
 
   // ------------------------------------------- Phase 2: the homepage entry card --
@@ -354,7 +372,7 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
     const CARD = '[data-testid="globe-entry"]';
     const PRIMARY = '[data-testid="globe-entry-primary"]';
     const SECONDARY = '[data-testid="globe-entry-secondary"]';
-    const KPIS = ["kpi-territories", "kpi-allocated", "kpi-outlined", "kpi-staffing"];
+    const KPIS = ["kpi-people", "kpi-places", "kpi-hire", "kpi-vacant"];
 
     const box = async (page: Page, selector: string) => (await page.locator(selector).first().boundingBox())!;
     const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -380,15 +398,16 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
       return { paths: urls.map((u) => new URL(u).pathname), scripts, rsc: urls.filter((u) => u.includes("_rsc=")).map((u) => new URL(u).pathname) };
     }
 
-    it("/ is still the Territory Overview: heading, four KPI cards, the panels and all 21 territory rows", async () => {
+    it("/ is still the Territory Overview: heading, four KPI cards, the panels and a row for every district with a place", async () => {
       const { page, context, errors } = await open("/");
       assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "Territory Overview");
       await page.getByTestId("overview").waitFor();
       for (const id of KPIS) assert.equal(await page.getByTestId(id).count(), 1, id);
-      assert.equal(await page.locator('[data-testid="kpi-territories"] dd').first().innerText(), "21");
-      for (const id of ["panel-row-states", "panel-block-states", "panel-links", "panel-gaps", "territory-table"]) assert.equal(await page.getByTestId(id).count(), 1, id);
-      assert.equal(await page.locator("[data-territory-row]").count(), 21);
-      assert.equal(await page.getByRole("link", { name: "Open the workspace" }).count(), 2, "the header link and the territory table's link are both still there");
+      const team = teamPeople(datasetFromGlobe(source, null));
+      assert.equal(await page.locator('[data-testid="kpi-people"] dd').first().innerText(), String(team.summary.people));
+      for (const id of ["panel-bands", "district-table", "panel-provenance"]) assert.equal(await page.getByTestId(id).count(), 1, id);
+      assert.equal(await page.locator("[data-district-row]").count(), overviewDistrictRows());
+      assert.equal(await page.getByRole("link", { name: "Open the workspace" }).count(), 2, "the header link and the district table's link are both there");
       for (const link of await page.getByRole("link", { name: "Open the workspace" }).all()) assert.equal(await link.getAttribute("href"), "/workspace");
       assert.deepEqual(errors, []);
       await context.close();
@@ -411,7 +430,7 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
       // Between the header (h1) and the Overview (the KPI row), in the page's order.
       const order = await page.evaluate(() => {
         const position = (el: Element | null) => (el ? el.getBoundingClientRect().top + window.scrollY : NaN);
-        return [position(document.querySelector("h1")), position(document.querySelector('[data-testid="globe-entry"]')), position(document.querySelector('[data-testid="kpi-territories"]'))];
+        return [position(document.querySelector("h1")), position(document.querySelector('[data-testid="globe-entry"]')), position(document.querySelector('[data-testid="kpi-people"]'))];
       });
       assert.ok(order[0] < order[1] && order[1] < order[2], `h1, card, KPIs: ${order}`);
       assert.equal(await page.locator("main img, main svg").count(), 0, "no image or decorative SVG on the page");
@@ -433,7 +452,7 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
       await page.waitForURL((u) => u.pathname === "/");
       assert.equal(await page.getByRole("heading", { level: 1 }).textContent(), "Territory Overview");
       await page.getByTestId("overview").waitFor();
-      assert.equal(await page.locator("[data-territory-row]").count(), 21);
+      assert.equal(await page.locator("[data-district-row]").count(), overviewDistrictRows());
       assert.equal(await page.locator(CARD).count(), 1);
 
       await page.locator(SECONDARY).click();
@@ -471,7 +490,7 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
           assert.ok(Math.abs(primary.y - secondary.y) < 4, "the two actions sit on one line");
           assert.ok(primary.y > text.y + text.height, "the actions sit below the heading");
           assert.ok(card.height <= 360, `a banner, not a page (${card.height}px)`);
-          const kpi = await box(page, '[data-testid="kpi-territories"]');
+          const kpi = await box(page, '[data-testid="kpi-people"]');
           assert.ok(kpi.y + kpi.height <= height, `the KPI row is visible without scrolling at ${width} x ${height} (bottom ${kpi.y + kpi.height})`);
         }
         await context.close();
@@ -507,14 +526,15 @@ describe("globe integration (Phase 1) in a real browser", { skip: skipReason, ti
       });
     }
 
-    it("opening / loads no Three.js, no globe texture, and neither boundary file, even after the default link prefetching has run", async () => {
+    it("opening / loads no Three.js, no globe texture, and no outline file, even after the default link prefetching has run", async () => {
       // Control first: the detector sees all of it where it should be.
       const globe = await observe("/globe", 2500);
       assert.ok(hasThree(globe.scripts).length > 0, "control: /globe loads the renderer");
       assert.ok(globe.paths.includes("/globe/earth-day-4k.jpg") || globe.paths.includes("/globe/earth-day-8k.jpg"), "control: /globe loads a texture");
       assert.ok(globe.paths.includes("/geo/globe-boundaries.json"), "control: /globe loads its own outline file");
       const workspace = await observe("/workspace", 2500);
-      assert.ok(workspace.paths.includes("/geo/boundaries.json"), "control: /workspace loads the workspace's outline file");
+      assert.ok(workspace.paths.includes("/geo/globe-boundaries.json"), "control: /workspace loads the Globe's outline file");
+      assert.equal(workspace.paths.includes("/geo/boundaries.json"), false, "and not the removed older one");
 
       const home = await observe("/");
       assert.ok(home.scripts.size > 0, "/ loads scripts");

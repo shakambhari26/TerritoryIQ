@@ -101,7 +101,17 @@ export function projectManifest(server: ServerManifest): GlobeManifest {
         parentFailures: counts.parentFailures,
         duplicateShapes: counts.duplicateShapes,
       },
-      ...(meta.sheet === undefined ? {} : { sheet: { rows: meta.sheet.rows, mappedRows: meta.sheet.mappedRows, staff: meta.sheet.staff, ...(meta.sheet.spread ? { spread: meta.sheet.spread.map(Number) } : {}) } }),
+      ...(meta.sheet === undefined
+        ? {}
+        : {
+            sheet: {
+              rows: meta.sheet.rows,
+              mappedRows: meta.sheet.mappedRows,
+              staff: meta.sheet.staff,
+              ...(meta.sheet.managers === undefined ? {} : { managers: Number(meta.sheet.managers) }),
+              ...(meta.sheet.spread ? { spread: meta.sheet.spread.map(Number) } : {}),
+            },
+          }),
     },
     state: {
       id: state.id,

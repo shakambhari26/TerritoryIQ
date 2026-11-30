@@ -3,7 +3,7 @@
  * own rules:
  *
  *   - A district is named only if its outline was tied to the official district by the LGD district code
- *     (`basis: "lgd-district-code"`). The name is the LGD name. No label is made from a sales-territory label.
+ *     (`basis: "lgd-district-code"`, or the Globe's validated `"globe-validated-outline"`). The name is the official name. No label is made from a sales-territory label.
  *   - Every label sits at the shape's stored anchor: the pole of inaccessibility of its largest part, a point
  *     inside the drawn outline (see `geo/geometry.ts`). It is never an average of coordinates. A shape without
  *     an anchor gets no label rather than a guessed one.
@@ -110,10 +110,10 @@ export function planLabels(input: LabelPlanInput): LabelPlan {
     return result.omitted;
   };
 
-  // A district is named only when its outline is tied to it by the LGD district code.
+  // A district is named only when its outline is tied to it: by the LGD district code, or validated by the Globe's build.
   const lgdDistricts = input.districtIds.filter((id) => {
-    const feature = model.featureById.get(id);
-    return feature?.kind === "district" && feature.boundary?.basis === "lgd-district-code";
+    const basis = model.featureById.get(id)?.kind === "district" ? model.featureById.get(id)?.boundary?.basis : undefined;
+    return basis === "lgd-district-code" || basis === "globe-validated-outline";
   });
   // Zoomed out past the fit, small districts are given a dot instead of a name (the pointer still names them).
   const declutter = context.districtId === null && input.zoomRatio < DECLUTTER_BELOW;

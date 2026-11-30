@@ -72,7 +72,7 @@ export interface OverlayBlock {
   /** Present only with a reviewed source record that confirms "no representative". */
   confirmation?: Confirmation | null;
   contested: boolean;
-  /** Distinct people working here, from the area-mapping sheet (a count, no names). */
+  /** Distinct people working here (ASM, Primary, Secondary, DSO), from the team sheet (a count, no names). Managers are not counted. */
   staff: number;
   /** Of those, the people who are not the ASM (Primary, Secondary, DSO): the field staff. */
   fieldStaff: number;
@@ -134,8 +134,11 @@ export interface GlobeOverlay {
       parentFailures: number;
       duplicateShapes: number;
     };
-    /** Counts from the area-mapping sheet (no names): its rows, the rows placed on the map, and distinct people. */
-    sheet?: { rows: number; mappedRows: number; staff: number; spread?: number[] };
+    /**
+     * Counts from the team sheet (no names): its rows, the rows placed on the map, distinct people in the working team,
+     * and distinct managers (GM, DGM, AGM, ...; shown, not counted in `staff`).
+     */
+    sheet?: { rows: number; mappedRows: number; staff: number; managers?: number; spread?: number[] };
     /** The saved team version in force (0 = as built from the sheet). Changes whenever someone edits the team. */
     teamVersion?: number;
   };

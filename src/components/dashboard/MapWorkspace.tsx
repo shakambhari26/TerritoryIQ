@@ -37,7 +37,7 @@ export function MapWorkspace({ title, toolbar, status, children, footer, kpis, r
       {status ? <div className="space-y-1 px-0.5 text-xs leading-5 text-ink-muted">{status}</div> : null}
       <div className="flex min-h-0 gap-2.5 lg:flex-1">
         {rail}
-        <div className="relative h-[70dvh] min-h-[26rem] min-w-0 flex-1 overflow-hidden rounded-xl bg-[#f0eee8] ring-1 ring-black/[0.04] lg:h-auto lg:min-h-0">{children}</div>
+        <div className="relative h-[70dvh] min-h-[26rem] min-w-0 flex-1 overflow-hidden rounded-2xl bg-[#e8f0f9] ring-1 ring-[#c9d8ea]/70 lg:h-auto lg:min-h-0">{children}</div>
       </div>
       {kpis}
       {footer ? <div className="px-0.5">{footer}</div> : null}

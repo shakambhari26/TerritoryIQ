@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { staffNames } from "../../scripts/verify-public-assets.mjs";
 import { buildModel } from "../../src/features/territory/model.ts";
 import { blockPins, territoryPins, type PinAnchor } from "../../src/features/territory/representatives.ts";
-import type { BoundaryLayer } from "../../src/features/territory/types.ts";
-import { clickShape, dataset, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
+import { ROLE_NAME } from "../../src/features/globe/staffing.ts";
+import { clickShape, dataset, globeLayer, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
 
-const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const PIN = '[data-testid="representative-pin"]';
 const MARKER = '[data-testid="representative-pin"], [data-testid="pin-cluster"]';
 const PANEL = '[data-testid="representatives-panel"]';
@@ -47,8 +44,9 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
 
   before(async () => {
     data = await dataset();
-    const layer = JSON.parse(await readFile(path.join(ROOT, "data", "generated", "boundaries.json"), "utf8")) as BoundaryLayer;
-    model = buildModel(data, []);
+    // The Workspace draws the Globe's outline file, and a pin sits on a label point of that file.
+    const layer = await globeLayer();
+    model = buildModel(data);
     anchors = new Map(layer.shapes.filter((s) => s.anchor && !s.featureId.startsWith("GD-")).map((s) => [s.featureId, s.anchor!]));
     names = staffNames(data);
     server = await startServer();
@@ -70,9 +68,9 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
   it("the state overview shows one ASM pin per supported sales territory, matching the pin logic", async () => {
     const { page, context, errors, hosts } = await open();
     const expected = territoryPins(model, anchors);
-    assert.equal(expected.length, 21);
+    assert.equal(expected.length, data.salesTerritories.length, "every sales territory has a named ASM on a drawn place");
     assert.equal(await pinTotal(page), expected.length);
-    assert.match(await page.locator('[data-testid="pins-toggle"]').innerText(), /21/);
+    assert.match(await page.locator('[data-testid="pins-toggle"]').innerText(), new RegExp(`\\b${expected.length}\\b`));
     assert.equal(await page.locator('[data-testid="pins-toggle"]').getAttribute("aria-pressed"), "true");
     for (const label of await page.locator(PIN).evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")!))) {
       assert.match(label, /^Sales territory .+: ASM\. Provisional position\. Open representatives\./);
@@ -150,23 +148,31 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
     await context.close();
   });
 
-  it("Escape closes the panel before it clears the selection; the close button works too", async () => {
-    // A district's block pins no longer open a card (the details panel holds the people), so the panel is the state
-    // overview's. A row with no linked block keeps the map at the state level while something is selected.
-    const unlinked = [...model.unitById.keys()].find((id) => !model.links.get(id)?.featureId)!;
-    const hash = `#unit=${encodeURIComponent(unlinked)}`;
-    const { page, context } = await open(1440, 1000, hash);
+  it("Escape closes the panel and does nothing else; the close button works too", async () => {
+    // The territory pins (the ones that open this panel) show only at the state overview with nothing selected: on the
+    // Globe's team every sheet row sits on a place, so any selection moves the map into a district or a place. The first
+    // Escape is the panel's alone; the hash, the level and the focus stay where they were.
+    const { page, context } = await open();
     assert.equal(await page.locator('[data-testid="geo-map"]').getAttribute("data-level"), "state");
     await page.locator(MARKER).first().click();
     await page.locator(PANEL).waitFor();
     await page.locator('[data-testid="geo-map"]').focus();
     await page.keyboard.press("Escape");
     await page.locator(PANEL).waitFor({ state: "detached" });
-    assert.equal(await page.evaluate(() => window.location.hash), hash, "the first Escape only closed the panel");
+    assert.equal(await page.evaluate(() => window.location.hash), "", "the first Escape only closed the panel");
+    assert.equal(await page.locator('[data-testid="geo-map"]').getAttribute("data-level"), "state");
     await page.keyboard.press("Escape");
-    await page.waitForFunction(() => window.location.hash === "");
+    assert.equal(await page.evaluate(() => window.location.hash), "");
+    assert.equal(await page.locator(PANEL).count(), 0);
     await page.locator(MARKER).first().click();
     await page.locator('[data-testid="representatives-close"]').click();
+    await page.locator(PANEL).waitFor({ state: "detached" });
+    // A selection made while the panel is open closes it.
+    await page.locator(MARKER).first().click();
+    await page.locator(PANEL).waitFor();
+    await page.evaluate((id) => {
+      window.location.hash = `#feature=${id}`;
+    }, data.features.find((f) => f.kind === "district")!.id);
     await page.locator(PANEL).waitFor({ state: "detached" });
     await context.close();
   });
@@ -194,13 +200,14 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
     const blockId = (await single.getAttribute("data-pin-id"))!.replace("RP-", "");
     await single.click();
     const details = page.locator('[data-testid="details-panel"]');
-    await details.locator('[data-testid="details-unit"]').waitFor();
+    await details.locator(`[data-testid="details-feature"][data-feature-id="${blockId}"]`).waitFor();
     assert.equal(await page.locator(PANEL).count(), 0, "no floating roster card over the map");
     const text = await details.innerText();
-    assert.ok(text.includes(model.featureById.get(blockId)!.name), "the official block");
-    assert.match(text, new RegExp(`${district.name}`));
-    assert.match(text, /\b(ASM|Primary|Secondary|DSO)\b/, "role-slot labels");
-    assert.match(text, /provisional/i);
+    assert.ok(text.includes(model.featureById.get(blockId)!.name), "the place");
+    assert.match(text, new RegExp(`Place in ${district.name}`));
+    assert.ok(Object.values(ROLE_NAME).some((role) => text.includes(role)), "the people are listed under their roles");
+    assert.ok((await details.getByTestId("people-by-role").count()) > 0);
+    assert.match(text, /provisional outline/i);
     assert.deepEqual(errors, []);
     await context.close();
   });
@@ -224,7 +231,9 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
   });
 
   it("zooming in splits a group; the pins toggle hides every pin and the panel", async () => {
-    const { page, context } = await open();
+    // A 1440 x 900 desktop: on the Globe's team the territory pins sit far enough apart that the taller 1440 x 1000 window
+    // groups none of them; at 900 px two still touch (map-visual.test.mts measures the same).
+    const { page, context } = await open(1440, 900);
     const before = await page.locator('[data-testid="pin-cluster"]').count();
     assert.ok(before > 0, "the state overview groups close territories");
     await page.locator('[data-testid="pin-cluster"]').first().click();
@@ -285,7 +294,8 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
     // Each marker is at least 24 by 24 CSS pixels (WCAG 2.5.8).
     const small = await page.locator(MARKER).evaluateAll((els) =>
-      els.map((el) => el.getBoundingClientRect()).filter((r) => r.width < 24 || r.height < 24).length,
+      // (23.99: a box at a fractional position can measure 23.99999 px wide; the same tolerance as map-visual.test.mts.)
+      els.map((el) => el.getBoundingClientRect()).filter((r) => r.width < 23.99 || r.height < 23.99).length,
     );
     assert.equal(small, 0);
     await context.close();
@@ -303,7 +313,7 @@ describe("representative pins in a real browser", { skip: skipReason }, () => {
       for (const b of boxes) {
         assert.ok(b.x >= frame.x - 1 && b.x + b.width <= frame.x + frame.width + 1 && b.y >= frame.y - 1 && b.y + b.height <= frame.y + frame.height + 1, `${w}x${h}: a pin is outside the map`);
       }
-      assert.equal(await pinTotal(page), 21);
+      assert.equal(await pinTotal(page), territoryPins(model, anchors).length);
       await context.close();
     }
   });

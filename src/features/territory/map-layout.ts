@@ -39,7 +39,7 @@ const SCALE = { width: 112, height: 26, gap: 6 };
  * The key (see MapKey), a compact white card at the bottom left. A small map starts with it folded to a pill, so
  * it reserves only the pill; a wider map reserves the open card, which lists its entries in one narrow column, so on a wide map it stays beside the (narrow, centred) state.
  */
-const KEY_OPEN = { width: 232, height: 172 };
+const KEY_OPEN = { width: 232, height: 196 };
 const KEY_FOLDED = { width: 76, height: 28 };
 
 export interface Furniture {

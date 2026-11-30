@@ -567,11 +567,10 @@ describe("globe prototype in a real browser", { skip: skipReason, timeout: 600_0
 
   it("refuses an outline file that is not the globe's validated dataset, in the browser too, and keeps the globe", async () => {
     const { page, context } = await open();
-    const workspace = await readFile(path.join(GENERATED, "boundaries.json"), "utf8");
     const globeLayer = JSON.parse(await readFile(GLOBE_LAYER_PATH, "utf8")) as { meta: { datasetId: string; kind?: string } };
     const otherDataset = { ...globeLayer, meta: { ...globeLayer.meta, datasetId: "osm-somewhere-else" } };
     const noKind = { ...globeLayer, meta: { ...globeLayer.meta, kind: undefined } };
-    for (const body of [workspace, JSON.stringify(otherDataset), JSON.stringify(noKind)]) {
+    for (const body of [JSON.stringify(otherDataset), JSON.stringify(noKind)]) {
       await context.route(GLOBE_LAYER_ROUTE, (route) => route.fulfill({ contentType: "application/json", body }));
       await page.reload({ waitUntil: "load" });
       await page.waitForSelector('[data-testid="globe-outlines-error"]', { timeout: 60_000 });
@@ -689,13 +688,14 @@ describe("globe prototype in a real browser", { skip: skipReason, timeout: 600_0
     await context.close();
   });
 
-  it("the real route serves the validated file, refuses a tampered, swapped or missing file, and leaves the workspace route alone", async () => {
+  it("the real route serves the validated file and refuses a tampered, swapped or missing file; the Workspace's older route stays gone", async () => {
     const record = manifest.meta.inputs["globe-boundaries.json"];
     const sha = async (response: Response) => createHash("sha256").update(Buffer.from(await response.arrayBuffer())).digest("hex");
     const layerUrl = `${server.baseUrl}/geo/globe-boundaries.json`;
     const workspaceUrl = `${server.baseUrl}/geo/boundaries.json`;
     const original = await readFile(GLOBE_LAYER_PATH);
-    const workspaceBytes = await readFile(path.join(GENERATED, "boundaries.json"));
+    // Another dataset: the same outlines under another dataset identity.
+    const otherBytes = Buffer.from(JSON.stringify({ ...JSON.parse(original.toString("utf8")), meta: { ...JSON.parse(original.toString("utf8")).meta, datasetId: "osm-somewhere-else" } }));
     const asserted = async (status: number, code: string | null) => {
       const response = await fetch(layerUrl);
       assert.equal(response.status, status, `${code ?? "ok"}: status`);
@@ -707,10 +707,11 @@ describe("globe prototype in a real browser", { skip: skipReason, timeout: 600_0
       assert.ok(!text.includes('"shapes"') && !text.includes('"d":'), `${code}: the refusal carries no outline data`);
       return response;
     };
+    // The Workspace draws this same route now; its older /geo/boundaries.json was removed and must not come back as a fallback.
     const workspaceUnchanged = async () => {
       const response = await fetch(workspaceUrl);
-      assert.equal(response.status, 200);
-      assert.equal(await sha(response), createHash("sha256").update(workspaceBytes).digest("hex"), "the workspace route still serves its own file, byte for byte");
+      assert.equal(response.status, 404, "the Workspace's older outline route is gone");
+      assert.doesNotMatch(await response.text(), /"shapes"/);
     };
 
     try {
@@ -730,8 +731,8 @@ describe("globe prototype in a real browser", { skip: skipReason, timeout: 600_0
       assert.equal(await page.locator(`${HOST_SEL} canvas`).count(), 1, "a working globe under a real server refusal");
       await context.close();
 
-      // Another dataset in its place: the workspace's own layer.
-      await writeFile(GLOBE_LAYER_PATH, workspaceBytes);
+      // Another dataset in its place.
+      await writeFile(GLOBE_LAYER_PATH, otherBytes);
       await asserted(500, "identity");
 
       // Missing.

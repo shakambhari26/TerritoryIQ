@@ -18,7 +18,7 @@
 
 import { layerProblem } from "../territory/layer-validation.ts";
 import { neutraliseUnreviewed } from "./classification.ts";
-import { GLOBE_LAYER_FILE, GLOBE_LAYER_KIND } from "./layer-identity.ts";
+import { WEST_BENGAL_LAYER, type LayerIdentity } from "./layer-identity.ts";
 import { decodeGeometry, pointInPolygons, type Polygon } from "./shapes.ts";
 import type { BoundaryLayer } from "../territory/types.ts";
 import type { GeometrySummary, GlobeManifest, GlobeOverlay, OverlayBlock, OverlayDistrict } from "./types.ts";
@@ -46,15 +46,16 @@ function boxProblem(polygons: readonly Polygon[], expected: GeometrySummary["bbo
   return actual.some((value, index) => !(Math.abs(value - expected[index]) <= BOX_TOLERANCE)) ? "its extent differs from the validated outline" : null;
 }
 
-export function mergeLayer(rawManifest: GlobeManifest, data: unknown): MergeOutcome {
+/** `identity` says which outline file this is: West Bengal's (the default) or India's (the customer lens). */
+export function mergeLayer(rawManifest: GlobeManifest, data: unknown, identity: LayerIdentity = WEST_BENGAL_LAYER): MergeOutcome {
   const manifest = neutraliseUnreviewed(rawManifest);
   const known = new Set<string>([...manifest.districts.map((d) => d.id), ...manifest.blocks.map((b) => b.id)]);
   const problem = layerProblem(data, known);
   if (problem) return { ok: false, reason: `The boundary file was refused: ${problem}` };
   const layer = data as BoundaryLayer;
-  const built = manifest.meta.inputs[GLOBE_LAYER_FILE];
+  const built = manifest.meta.inputs[identity.file];
   const kind = (layer.meta as { kind?: unknown }).kind;
-  if (!built || layer.meta.datasetId !== built.datasetId || kind !== GLOBE_LAYER_KIND || layer.meta.licence !== manifest.meta.licence || layer.meta.attribution !== manifest.meta.attribution) {
+  if (!built || layer.meta.datasetId !== built.datasetId || kind !== identity.kind || layer.meta.licence !== manifest.meta.licence || layer.meta.attribution !== manifest.meta.attribution) {
     return { ok: false, reason: "The boundary file is not the one this overlay was validated against. Rebuild the data and the overlay." };
   }
 

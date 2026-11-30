@@ -78,3 +78,100 @@ export function pointInPolygons(lng: number, lat: number, polygons: readonly Pol
 export function inBox(lng: number, lat: number, box: BBox): boolean {
   return lng >= box[0] && lng <= box[2] && lat >= box[1] && lat <= box[3];
 }
+
+/** Grid points sampled over a shape when spreading pins inside it. */
+const SPREAD_SAMPLES = 1600;
+/**
+ * A point counts as clear of the outline when it is at least this share of the deepest point's distance from it. Kept
+ * low so long, thin blocks still offer their whole length, not just a small core around the middle.
+ */
+const SPREAD_DEPTH = 0.25;
+/**
+ * A pin's name card (with the marker under it) is about twice as wide as tall. Two cards miss each other when they are
+ * a card's width apart side by side OR a card's height apart one above the other, so a vertical gap counts double.
+ */
+const SPREAD_VERTICAL = 2;
+
+function segmentDistance2(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const length2 = dx * dx + dy * dy;
+  const t = length2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / length2));
+  const x = ax + t * dx - px;
+  const y = ay + t * dy - py;
+  return x * x + y * y;
+}
+
+/**
+ * `count` points for map pins, every one inside the polygons (never in a neighbouring shape) and clear of the outline,
+ * spread apart from each other and from `avoid` (the place's name label) as far as the shape allows. Points are
+ * chosen in order, so the first item gets the roomiest spot. Deterministic: the same shape gives the same points.
+ */
+export function spreadInside(polygons: readonly Polygon[], box: BBox, count: number, avoid: LngLat | null = null): LngLat[] {
+  if (count <= 0) return [];
+  const [w, s, e, n] = box;
+  // Work in a local plane where a degree of longitude is shortened to its true length at this latitude.
+  const k = Math.cos((((s + n) / 2) * Math.PI) / 180);
+  const width = (e - w) * k;
+  const height = n - s;
+  const fallback: LngLat = avoid ?? [(w + e) / 2, (s + n) / 2];
+  if (!(width > 0 && height > 0)) return Array.from({ length: count }, () => fallback);
+
+  const edges: number[][] = [];
+  for (const polygon of polygons) {
+    for (const ring of [polygon.outer, ...polygon.holes]) {
+      for (let i = 0; i < ring.length; i++) {
+        const a = ring[i];
+        const b = ring[(i + 1) % ring.length];
+        edges.push([a[0] * k, a[1], b[0] * k, b[1]]);
+      }
+    }
+  }
+
+  const step = Math.sqrt((width * height) / SPREAD_SAMPLES);
+  const cols = Math.max(1, Math.round(width / step));
+  const rows = Math.max(1, Math.round(height / step));
+  const candidates: Array<{ lng: number; lat: number; x: number; y: number; depth: number }> = [];
+  for (let r = 0; r < rows; r++) {
+    const lat = s + ((r + 0.5) / rows) * height;
+    for (let c = 0; c < cols; c++) {
+      const lng = w + ((c + 0.5) / cols) * (e - w);
+      if (!pointInPolygons(lng, lat, polygons)) continue;
+      const x = lng * k;
+      let nearest = Infinity;
+      for (const [ax, ay, bx, by] of edges) nearest = Math.min(nearest, segmentDistance2(x, lat, ax, ay, bx, by));
+      candidates.push({ lng, lat, x, y: lat, depth: Math.sqrt(nearest) });
+    }
+  }
+  if (candidates.length === 0) return Array.from({ length: count }, () => fallback);
+
+  const deepest = Math.max(...candidates.map((p) => p.depth));
+  const roomy = candidates.filter((p) => p.depth >= deepest * SPREAD_DEPTH);
+  const pool = roomy.length >= count ? roomy : candidates;
+  // How far apart two cards are: the larger of the side-by-side and the (doubled) one-above-the-other distance, so
+  // cards that clear each other either way count as apart.
+  const gap = (ax: number, ay: number, bx: number, by: number) => Math.max(Math.abs(ax - bx), Math.abs(ay - by) * SPREAD_VERTICAL);
+  const avoidAt = avoid && pointInPolygons(avoid[0], avoid[1], polygons) ? [avoid[0] * k, avoid[1]] : null;
+
+  // Farthest-point spreading: each pin takes the clear spot farthest from the pins already placed and from the label.
+  const chosen: Array<(typeof pool)[number]> = [];
+  for (let i = 0; i < count; i++) {
+    let best = pool[0];
+    let bestRoom = -Infinity;
+    for (const p of pool) {
+      let room = Infinity;
+      for (const q of chosen) room = Math.min(room, gap(p.x, p.y, q.x, q.y));
+      // The block's name is a short line of text, smaller than a card: it needs half the room.
+      if (avoidAt) room = Math.min(room, 2 * gap(p.x, p.y, avoidAt[0], avoidAt[1]));
+      // No pin placed and no label: start from the point farthest from the outline.
+      if (room === Infinity) room = p.depth;
+      // Rooms within half a grid step are a tie; the deeper point (further from the outline) wins it.
+      if (room > bestRoom + step / 2 || (Math.abs(room - bestRoom) <= step / 2 && p.depth > best.depth)) {
+        best = p;
+        bestRoom = Math.max(room, bestRoom);
+      }
+    }
+    chosen.push(best);
+  }
+  return chosen.map((p): LngLat => [p.lng, p.lat]);
+}

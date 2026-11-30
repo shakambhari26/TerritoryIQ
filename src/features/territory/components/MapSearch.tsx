@@ -61,7 +61,7 @@ export function MapSearch({ index, districtId, districtName, onPick }: MapSearch
   };
 
   return (
-    <div className="relative w-full min-w-0 sm:w-40 @3xl:w-56 @5xl:w-64" data-testid="map-search">
+    <div className="relative w-full min-w-0 sm:w-40 @3xl:w-44 @5xl:w-56 @6xl:w-64" data-testid="map-search">
       <label htmlFor={`${uid}-q`} className="sr-only">
         Search districts and blocks
       </label>
@@ -79,8 +79,8 @@ export function MapSearch({ index, districtId, districtName, onPick }: MapSearch
           aria-autocomplete="list"
           aria-activedescendant={showList && activeHit ? `${uid}-opt-${activeHit.id}` : undefined}
           autoComplete="off"
-          placeholder={scoped && districtName ? `Blocks in ${districtName}…` : "District or block…"}
-          className="block h-9 w-full rounded-lg border border-line-strong bg-surface pl-8 pr-2 text-[0.8125rem] text-ink placeholder:text-ink-subtle focus:border-primary"
+          placeholder={scoped && districtName ? `Places in ${districtName}…` : "District or place…"}
+          className="block h-9 w-full rounded-xl border border-line bg-white pl-8 pr-2 text-[0.8125rem] text-ink shadow-[0_1px_2px_rgb(23_43_77/0.04)] transition placeholder:text-ink-subtle hover:border-line-strong focus:border-primary focus:ring-4 focus:ring-primary/10 focus:outline-none"
           value={query}
           onChange={(e) => {
             setQuery(e.target.value);
@@ -93,7 +93,7 @@ export function MapSearch({ index, districtId, districtName, onPick }: MapSearch
         />
       </div>
       {showList ? (
-        <div className="absolute left-0 right-0 top-10 z-30 overflow-hidden rounded-lg border border-line bg-surface shadow-lg sm:w-80">
+        <div className="absolute left-0 right-0 top-10 z-30 overflow-hidden rounded-xl border border-line bg-surface shadow-[0_16px_36px_-14px_rgb(23_43_77/0.35)] sm:w-80">
         {districtId ? (
           <label className="flex items-center gap-1.5 border-b border-line bg-surface-muted px-3 py-1.5 text-xs text-ink-muted">
             <input
@@ -132,7 +132,7 @@ export function MapSearch({ index, districtId, districtName, onPick }: MapSearch
                   pick(hit);
                 }}
                 onMouseEnter={() => setActive(i)}
-                className={cn("cursor-pointer px-3 py-1.5 text-sm", i === Math.min(active, hits.length - 1) ? "bg-accent-soft" : "hover:bg-surface-muted")}
+                className={cn("cursor-pointer px-3 py-1.5 text-sm", i === Math.min(active, hits.length - 1) ? "bg-primary-soft" : "hover:bg-surface-muted")}
               >
                 <span className="font-medium text-ink">{hit.name}</span>
                 <span className="block text-xs text-ink-muted">

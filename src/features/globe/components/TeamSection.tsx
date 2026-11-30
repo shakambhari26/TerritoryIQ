@@ -6,7 +6,7 @@ import { BlockRowsRequestError, fetchBlockRows } from "../block-rows-client";
 import type { BlockRow } from "../block-rows";
 import { fetchDistrictTeam } from "../district-team-client";
 import type { DistrictTeamPayload } from "../block-rows";
-import { ROLE_COLOUR, ROLE_NAME, ROLE_ORDER } from "../staffing";
+import { MANAGER_ROLES, MANAGERS_HEADING, ROLE_COLOUR, ROLE_NAME, WORK_ROLES } from "../staffing";
 import { editTeamMember } from "../team-clients/edit";
 import type { TeamRole } from "../team-types";
 import type { ManifestBlock } from "../types";
@@ -21,7 +21,7 @@ export type Lookup<T> = { state: "idle" } | { state: "loading" } | { state: "err
  * Runs `load` once per `key` (and per retry), with a timeout, aborting on change. Names are never on the page: they are
  * fetched when a place is opened, and dropped when the selection changes.
  */
-function useTeamLookup<T>(key: string, enabled: boolean, load: (signal: AbortSignal) => Promise<T>): Lookup<T> {
+export function useTeamLookup<T>(key: string, enabled: boolean, load: (signal: AbortSignal) => Promise<T>): Lookup<T> {
   const [attempt, setAttempt] = useState(0);
   const [outcome, setOutcome] = useState<(Outcome<T> & { key: string }) | null>(null);
   const loadRef = useRef(load);
@@ -98,7 +98,7 @@ function Failed({ testId, onRetry, signedOut }: { testId: string; onRetry: () =>
 
 function PersonIcon({ role }: { role: string }) {
   return (
-    <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full text-white" style={{ backgroundColor: ROLE_COLOUR[role] ?? "#64748b" }}>
+    <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full text-white" style={{ backgroundColor: ROLE_COLOUR[role] ?? ROLE_COLOUR.GM }}>
       <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor">
         <circle cx="8" cy="5" r="3" />
         <path d="M2.5 14.5c.6-3 2.8-4.6 5.5-4.6s4.9 1.6 5.5 4.6z" />
@@ -107,34 +107,62 @@ function PersonIcon({ role }: { role: string }) {
   );
 }
 
+/** The one group all managers are listed in (each with their title), above the working team. */
+const MANAGERS = "MANAGERS";
+
 interface RoleGroup {
   role: string;
-  people: Array<{ name: string; places: string[] }>;
+  /** `title`: a manager's title(s), e.g. "General Manager (GM)"; `role`: their most senior one, for the icon colour. */
+  people: Array<{ name: string; places: string[]; title?: string; role?: string }>;
   vacant: number;
 }
 
-/** People grouped by role, each person once, with the places they cover. */
+/**
+ * People grouped by role, each person once, with the places they cover: first one "Managers" group (GM, DGM, AGM,
+ * Consultant, ...), most senior first, each with their title; then the working team role by role.
+ */
 function groupByRole(entries: ReadonlyArray<{ place: string; rows: readonly BlockRow[] }>): RoleGroup[] {
-  return ROLE_ORDER.map((role) => {
-    const people = new Map<string, { name: string; places: string[] }>();
+  const collect = (roles: readonly string[]) => {
+    const people = new Map<string, { name: string; places: string[]; roles: string[] }>();
     let vacant = 0;
     for (const { place, rows } of entries) {
       for (const row of rows) {
         for (const person of row.people) {
-          if (person.role !== role) continue;
+          if (!roles.includes(person.role)) continue;
           if (person.vacant || !person.name) {
             vacant++;
             continue;
           }
-          const found = people.get(person.name.toLowerCase()) ?? { name: person.name, places: [] };
+          const found = people.get(person.name.toLowerCase()) ?? { name: person.name, places: [], roles: [] };
           if (!found.places.includes(place)) found.places.push(place);
+          if (!found.roles.includes(person.role)) found.roles.push(person.role);
           people.set(person.name.toLowerCase(), found);
         }
       }
     }
-    return { role, people: [...people.values()].sort((a, b) => a.name.localeCompare(b.name)), vacant };
-  }).filter((g) => g.people.length > 0 || g.vacant > 0);
+    return { people: [...people.values()], vacant };
+  };
+  const work = WORK_ROLES.map((role) => {
+    const { people, vacant } = collect([role]);
+    return { role, people: people.map(({ name, places }) => ({ name, places })).sort((a, b) => a.name.localeCompare(b.name)), vacant };
+  });
+  const seniority = (role: string) => (MANAGER_ROLES as readonly string[]).indexOf(role);
+  const rank = (roles: string[]) => Math.min(...roles.map(seniority));
+  const managers = collect(MANAGER_ROLES);
+  const managerGroup: RoleGroup = {
+    role: MANAGERS,
+    people: managers.people
+      .sort((a, b) => rank(a.roles) - rank(b.roles) || a.name.localeCompare(b.name))
+      .map(({ name, places, roles }) => {
+        const sorted = [...roles].sort((a, b) => seniority(a) - seniority(b));
+        return { name, places, role: sorted[0], title: sorted.map((r) => ROLE_NAME[r] ?? r).join(" · ") };
+      }),
+    vacant: managers.vacant,
+  };
+  return [managerGroup, ...work].filter((g) => g.people.length > 0 || g.vacant > 0);
 }
+
+const groupHeading = (role: string) => (role === MANAGERS ? MANAGERS_HEADING : (ROLE_NAME[role] ?? role));
 
 /** The team, role by role, with the role written in full. `showPlaces` lists each person's places (district view). */
 function TeamList({ groups, showPlaces }: { groups: RoleGroup[]; showPlaces: boolean }) {
@@ -143,14 +171,16 @@ function TeamList({ groups, showPlaces }: { groups: RoleGroup[]; showPlaces: boo
       {groups.map(({ role, people, vacant }) => (
         <div key={role} data-role={role}>
           <h4 className="text-xs font-semibold text-ink-muted">
-            {ROLE_NAME[role] ?? role} <span className="font-normal">({people.length})</span>
+            {groupHeading(role)} <span className="font-normal">({people.length})</span>
           </h4>
+          {role === MANAGERS ? <p className="text-xs text-ink-muted">They oversee the team here. Not counted in the people number or the colour.</p> : null}
           <ul className="mt-1 space-y-1">
             {people.map((person) => (
               <li key={person.name} className="flex items-start gap-2">
-                <PersonIcon role={role} />
+                <PersonIcon role={person.role ?? role} />
                 <span className="min-w-0 flex-1 text-sm leading-6 text-ink">
                   {person.name}
+                  {person.title ? <span className="block text-xs leading-4 text-ink-muted">{person.title}</span> : null}
                   {showPlaces ? <span className="block text-xs leading-4 text-ink-muted">{person.places.sort((a, b) => a.localeCompare(b)).join(", ")}</span> : null}
                 </span>
               </li>
@@ -215,15 +245,19 @@ function TeamEditor({ block, groups }: { block: ManifestBlock; groups: RoleGroup
     <div className="space-y-3" data-testid="team-editor">
       {groups.map(({ role: r, people }) => (
         <div key={r}>
-          <h4 className="text-xs font-semibold text-ink-muted">{ROLE_NAME[r] ?? r}</h4>
+          <h4 className="text-xs font-semibold text-ink-muted">{groupHeading(r)}</h4>
+          {r === MANAGERS ? <p className="text-xs text-ink-muted">From the team sheet. To change a manager, upload a new team sheet.</p> : null}
           <ul className="mt-1 space-y-1">
             {people.map((person) => {
               const key = `${r}|${person.name}`;
               return (
                 <li key={key} className="flex items-center gap-2">
-                  <PersonIcon role={r} />
-                  <span className="min-w-0 flex-1 truncate text-sm text-ink">{person.name}</span>
-                  {confirming === key ? (
+                  <PersonIcon role={person.role ?? r} />
+                  <span className="min-w-0 flex-1 truncate text-sm text-ink">
+                    {person.name}
+                    {person.title ? <span className="block truncate text-xs text-ink-muted">{person.title}</span> : null}
+                  </span>
+                  {r === MANAGERS ? null : confirming === key ? (
                     <span className="flex items-center gap-1">
                       <button type="button" disabled={busy} onClick={() => save("remove", r as TeamRole, person.name)} className="rounded-md bg-[#c62828] px-2 py-1 text-xs font-semibold text-white disabled:opacity-50" data-testid="team-editor-confirm">
                         Remove
@@ -255,7 +289,7 @@ function TeamEditor({ block, groups }: { block: ManifestBlock; groups: RoleGroup
       >
         <p className="text-xs font-semibold text-ink">Add a person to {block.name}</p>
         <select value={role} onChange={(event) => setRole(event.target.value as TeamRole)} aria-label="Role" className="h-9 w-full rounded-lg bg-white px-2 text-sm text-ink ring-1 ring-line">
-          {ROLE_ORDER.map((r) => (
+          {WORK_ROLES.map((r) => (
             <option key={r} value={r}>
               {ROLE_NAME[r]}
             </option>

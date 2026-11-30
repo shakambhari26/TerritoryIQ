@@ -1,14 +1,10 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { buildModel } from "../../src/features/territory/model.ts";
 import { blockPins, type PinAnchor } from "../../src/features/territory/representatives.ts";
-import type { BoundaryLayer } from "../../src/features/territory/types.ts";
-import { dataset, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
+import { dataset, globeLayer, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
 
-const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const GRID = '[data-testid="map-graticule"]';
 const TOGGLE = '[data-testid="grid-toggle"]';
 
@@ -20,7 +16,7 @@ describe("coordinate grid toggle and selection glow in a real browser", { skip: 
 
   before(async () => {
     data = await dataset();
-    const layer = JSON.parse(await readFile(path.join(ROOT, "data", "generated", "boundaries.json"), "utf8")) as BoundaryLayer;
+    const layer = await globeLayer(); // the Workspace draws the Globe's outline file
     const model = buildModel(data, []);
     const anchors = new Map<string, PinAnchor>(layer.shapes.filter((s) => s.anchor && !s.featureId.startsWith("GD-")).map((s) => [s.featureId, s.anchor!]));
     district = data.features.find((f) => f.kind === "district" && blockPins(model, anchors, (id) => model.featureById.get(id)?.districtId === f.id).length > 1)!.id;

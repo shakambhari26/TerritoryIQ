@@ -1,471 +1,260 @@
 "use client";
 
 import type { ReactNode } from "react";
-import type { Change } from "@/features/allocation/overlay";
-import { Badge } from "@/components/ui/Badge";
 import { Card } from "@/components/ui/Card";
-import { InfoTip } from "@/components/ui/InfoTip";
-import {
-  COVERAGE_LABEL,
-  LINK_LABEL,
-  LINK_MEANING,
-  ROLE_TITLE,
-  STATE_MEANING,
-  TIER_LABEL,
-  describeConflict,
-  formatCount,
-  plural,
-} from "../format";
+import { MANAGERS_HEADING, ROLE_NAME } from "@/features/globe/staffing";
+import { formatCount, plural } from "../format";
 import type { TerritoryModel } from "../model";
-import { GEO_QUALITIES, GEO_QUALITY_LABEL, GEO_QUALITY_MEANING, districtQuality } from "../quality";
-import type { Selection, StaffSlot } from "../types";
-import { ROLE_CAPACITY, STAFF_ROLES } from "../types";
-import { ChangeList, LinkReviewForm, StaffForm, UnallocatedForm, type SubmitChange } from "./forms";
+import { BAND_RANGE, type PlacePeople, type TeamPeople } from "../people";
+import type { Selection } from "../types";
+import { STAFF_ROLES } from "../types";
+import { BandBar, BandChip } from "./BandBar";
 import { PANEL_LIST_HIDES_FOR_RAIL } from "./layout-classes";
-import { StateBar } from "./StateBar";
-import { StateChip } from "./state-style";
 import { Note, Section, buttonClass } from "./ui";
 
 interface DetailsPanelProps {
   model: TerritoryModel;
+  team: TeamPeople;
   selection: Selection;
-  /** Features that have a drawn outline in the loaded layer. */
+  /** Places that have a drawn outline in the loaded layer. */
   shapeIds: ReadonlySet<string>;
   layerReady: boolean;
-  changes: readonly Change[];
   onSelect: (selection: Selection) => void;
-  submit: SubmitChange;
-  onUndoLast: () => void;
   /** The district list shown when nothing is selected. It steps aside by itself when the map frame shows the same list as a rail. */
   districtList?: ReactNode;
 }
 
-function Disclosure({ summary, children, testId }: { summary: string; children: ReactNode; testId?: string }) {
-  return (
-    <details className="group rounded-lg border border-line bg-surface" data-testid={testId}>
-      <summary className="cursor-pointer select-none rounded-lg px-3 py-2 text-sm font-semibold text-ink hover:bg-surface-muted">{summary}</summary>
-      <div className="border-t border-line p-3">{children}</div>
-    </details>
-  );
-}
+/** Where team changes are made: the Globe's "Manage the team" section, saved for everyone with a reason. */
+const TEAM_CHANGE_HREF = "/globe#team-manager";
 
 function RowButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      className="flex w-full items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5 text-left text-sm hover:border-primary/40 hover:bg-canvas"
+      className="flex w-full items-center justify-between gap-2 rounded-xl border border-line/80 bg-white px-3 py-2 text-left text-sm transition hover:border-primary/40 hover:bg-primary-soft/40"
     >
       {children}
     </button>
   );
 }
 
-function makeLabels(model: TerritoryModel) {
-  const featureName = (id: string) => model.featureById.get(id)?.name ?? id;
-  const districtName = (id: string | null) => (id ? (model.featureById.get(id)?.name ?? id) : "");
-  const unitLabel = (id: string) => {
-    const unit = model.unitById.get(id);
-    if (!unit) return id;
-    const territory = model.territoryById.get(unit.salesTerritoryId)?.label ?? "";
-    return `row ${unit.sourceRow} “${unit.blockLabel.trim()}” (${territory})`;
-  };
-  return { featureName, districtName, unitLabel };
-}
-
-function StaffTable({ slots }: { slots: readonly StaffSlot[] }) {
-  const blank = STAFF_ROLES.reduce((n, r) => n + ROLE_CAPACITY[r], 0) - slots.length;
+/** What is selected: one calm card at the top of the panel, the kind of thing in small text above its name. */
+function Hero({ eyebrow, title, children }: { eyebrow: ReactNode; title: string; children?: ReactNode }) {
   return (
-    <div>
-      <table className="w-full text-left text-sm" data-testid="staff-table">
-        <caption className="sr-only">Staff listed for this row</caption>
-        <thead>
-          <tr className="text-xs text-ink-muted">
-            <th scope="col" className="py-1 pr-2 font-medium">
-              Role
-            </th>
-            <th scope="col" className="py-1 pr-2 font-medium">
-              Slot
-            </th>
-            <th scope="col" className="py-1 font-medium">
-              Listed
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {slots.map((slot) => (
-            <tr key={`${slot.role}-${slot.slot}`} className="border-t border-line align-top">
-              <td className="py-1 pr-2">{ROLE_TITLE[slot.role]}</td>
-              <td className="py-1 pr-2 tabular-nums">{slot.slot}</td>
-              <td className="py-1">
-                {slot.status === "vacant" ? (
-                  <span className="rounded border border-dashed border-line-strong px-1.5 text-xs text-ink-muted">Vacant (as written)</span>
-                ) : (
-                  slot.names.join(" / ")
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p className="mt-1 text-xs text-ink-muted">
-        {blank} other {blank === 1 ? "slot is" : "slots are"} blank. Blank is not vacant and is not shown as a gap.
-      </p>
-    </div>
+    <header className="rounded-2xl bg-primary-soft/60 p-4 ring-1 ring-primary/10">
+      <p className="text-xs text-ink-muted">{eyebrow}</p>
+      <h3 className="mt-0.5 text-xl font-semibold leading-snug tracking-tight text-ink">{title}</h3>
+      {children}
+    </header>
   );
 }
 
-function UnitDetails({ model, id, shapeIds, layerReady, changes, onSelect, submit, onUndoLast }: DetailsPanelProps & { id: string }) {
-  const unit = model.unitById.get(id)!;
-  const effective = model.effective.get(id)!;
-  const allocation = model.unitAllocation.get(id)!;
-  const link = model.links.get(id)!;
-  const entry = model.crosswalkByUnit.get(id)!;
-  const territory = model.territoryById.get(unit.salesTerritoryId)!;
-  const { featureName, districtName, unitLabel } = makeLabels(model);
-  const feature = link.featureId ? model.featureById.get(link.featureId) : undefined;
-  const unitChanges = changes.filter((c) => c.unitId === id);
-  const drawn = feature ? shapeIds.has(feature.id) : false;
-
+/** The way to change the team: on the Globe, where every change is saved for everyone with a reason and can be undone. */
+function TeamChangeLink() {
   return (
-    <div className="space-y-5" data-testid="details-unit" data-unit-id={id}>
-      <header>
-        <p className="text-xs text-ink-muted">
-          Workbook row {unit.sourceRow} · {id}
-        </p>
-        <h3 className="mt-0.5 text-lg font-semibold leading-snug text-ink">{unit.blockLabel.trim()}</h3>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <StateChip state={allocation.state} />
-          <Badge>{COVERAGE_LABEL[allocation.coverage].split(" (")[0]}</Badge>
-          <Badge data-testid="link-chip">{LINK_LABEL[link.status]}</Badge>
-        </div>
-      </header>
-
-      <Section title="Sales territory">
-        <p>
-          <button type="button" className="font-semibold text-primary-ink underline-offset-2 hover:underline" onClick={() => onSelect({ kind: "territory", id: territory.id })}>
-            {territory.label}
-          </button>
-        </p>
-        <details className="text-xs leading-5 text-ink-muted">
-          <summary className="cursor-pointer font-medium text-primary-ink">What is a sales territory?</summary>
-          <p className="mt-1">This is the company’s own grouping (the workbook’s DISTRICT column). It is not an administrative district and was never used to find geography.</p>
-        </details>
-      </Section>
-
-      <Section title="Why this state">
-        <p>{STATE_MEANING[allocation.state]}</p>
-        {allocation.conflicts.map((conflict) => (
-          <Note key={JSON.stringify(conflict)} tone="warn">
-            {describeConflict(conflict, unitLabel, featureName)}
-          </Note>
-        ))}
-        {allocation.state === "missing" ? (
-          <Note>
-            {allocation.vacantSlots > 0
-              ? "Only Vacant markers are listed. Vacancy needs evidence of an approved position before it counts as anything else."
-              : "No slot is filled."}
-          </Note>
-        ) : null}
-      </Section>
-
-      <Section title={`Staffing (${plural(allocation.namedSlots, "named slot")}, ${plural(allocation.vacantSlots, "vacancy", "vacancies")})`}>
-        {effective.slots.length > 0 ? <StaffTable slots={effective.slots} /> : <p className="text-ink-muted">Nothing is listed.</p>}
-        {unit.flags.includes("asm-two-names") ? (
-          <Note>The ASM cell names two people. Whether that means joint responsibility or a handover is not stated (open question B-21).</Note>
-        ) : null}
-      </Section>
-
-      <Section title="Geography">
-        <p className="font-medium">{LINK_LABEL[link.status]}</p>
-        <p className="text-xs text-ink-muted">{LINK_MEANING[link.status]}</p>
-        {link.held ? <Note>A reviewer is holding this link for more evidence.</Note> : null}
-        {feature ? (
-          <div className="rounded-lg border border-line bg-surface-muted p-3" data-testid="linked-feature">
-            <p className="font-semibold">{feature.name}</p>
-            <p className="text-xs text-ink-muted">
-              Official block · LGD code {feature.lgdCode} · {districtName(feature.districtId)}
-            </p>
-            <p className="mt-1 text-xs">
-              {drawn
-                ? "Provisional outline shown on the map."
-                : !layerReady
-                  ? "The boundary layer is not loaded, so no outline is shown."
-                  : `No outline available: ${feature.boundaryGap ?? "unknown reason"}`}
-            </p>
-            <button type="button" className={`${buttonClass} mt-2`} onClick={() => onSelect({ kind: "feature", id: feature.id })}>
-              Open the official block
-            </button>
-          </div>
-        ) : null}
-        {!feature && entry.candidates.length > 0 ? (
-          <div>
-            <p className="text-xs font-semibold text-ink">Candidates (none selected)</p>
-            <ul className="mt-1 space-y-1.5" data-testid="candidate-list">
-              {entry.candidates.map((c) => {
-                const f = model.featureById.get(c.featureId);
-                return (
-                  <li key={c.featureId}>
-                    <RowButton onClick={() => onSelect({ kind: "feature", id: c.featureId })}>
-                      <span>
-                        <span className="font-medium">{f?.name ?? c.featureId}</span>
-                        <span className="block text-xs text-ink-muted">
-                          {f?.kind === "district" ? "District" : `Block · ${districtName(f?.districtId ?? null)}`} · {TIER_LABEL[c.tier]}
-                          {c.score ? ` (${c.score.toFixed(2)})` : ""} · {shapeIds.has(c.featureId) ? "outline available" : "no outline"}
-                        </span>
-                      </span>
-                    </RowButton>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        ) : null}
-        {!feature && entry.candidates.length === 0 ? (
-          <Note>
-            No official unit is a plausible match, so this row is listed but has no place on the map. It is not drawn anywhere.
-          </Note>
-        ) : null}
-      </Section>
-
-      <Section title="Update this row">
-        <div className="space-y-2">
-          <Disclosure summary="Update staffing" testId="disclosure-staff">
-            <StaffForm effective={effective} submit={submit} />
-          </Disclosure>
-          <Disclosure summary={effective.confirmation ? "Confirmed unallocated (recorded)" : "Record confirmed unallocated"} testId="disclosure-unallocated">
-            <UnallocatedForm effective={effective} namedSlots={allocation.namedSlots} submit={submit} />
-          </Disclosure>
-          <Disclosure summary="Review the geography link" testId="disclosure-review">
-            <LinkReviewForm
-              unitId={id}
-              entry={entry}
-              link={link}
-              review={effective.review}
-              featureOf={(fid) => model.featureById.get(fid)}
-              hasShape={(fid) => shapeIds.has(fid)}
-              districtName={districtName}
-              submit={submit}
-            />
-          </Disclosure>
-        </div>
-      </Section>
-
-      <Section title="Local changes to this row">
-        <ChangeList changes={unitChanges} onUndoLast={changes.length > 0 ? onUndoLast : undefined} />
-        <p className="text-xs text-ink-muted">Changes live in this browser only. The workbook data underneath is never modified.</p>
-      </Section>
-    </div>
+    <a
+      href={TEAM_CHANGE_HREF}
+      data-testid="team-change-link"
+      className="flex items-center gap-3 rounded-xl border border-line/80 bg-white p-3 text-sm transition hover:border-primary/40 hover:bg-primary-soft/40"
+    >
+      <span aria-hidden="true" className="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-white">
+        <svg focusable="false" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M10 4.5v11M4.5 10h11" />
+        </svg>
+      </span>
+      <span className="min-w-0">
+        <span className="block font-semibold text-ink">Someone joined, left or moved?</span>
+        <span className="block text-xs text-ink-muted">Make a team change on the Globe. It is saved for everyone and shows here too.</span>
+      </span>
+    </a>
   );
 }
 
-/**
- * How well the district's blocks are tied to the workbook, kept apart from who covers them. A block with named
- * staff can still have a doubtful link, and a block with no row is unknown, not unallocated.
- */
-function GeoConfidence({ model, districtId, shapeIds }: { model: TerritoryModel; districtId: string; shapeIds: ReadonlySet<string> }) {
-  const quality = districtQuality(model, districtId, (id) => shapeIds.has(id));
+/** One place's people, role by role, as the Globe lists them. */
+function PeopleByRole({ people }: { people: PlacePeople }) {
+  const roles = STAFF_ROLES.filter((role) => people.byRole[role].length > 0 || people.vacantByRole[role] > 0);
+  if (roles.length === 0 && people.managers.length === 0) return <p className="text-ink-muted">Nobody is listed for this place.</p>;
   return (
-    <div className="space-y-2" data-testid="district-confidence">
-      <h4 className="text-xs font-semibold text-ink">Geographic data confidence</h4>
-      <ul className="space-y-0.5 text-xs">
-        {GEO_QUALITIES.filter((q) => quality.counts[q] > 0).map((q) => (
-          <li key={q} className="flex items-baseline justify-between gap-3" title={GEO_QUALITY_MEANING[q]}>
-            <span>{GEO_QUALITY_LABEL[q]}</span>
-            <span className="tabular-nums text-ink-muted">{quality.counts[q]}</span>
-          </li>
-        ))}
-      </ul>
-      {quality.withoutOutline.length > 0 ? (
-        <Note>
-          No outline for {quality.withoutOutline.map((id) => model.featureById.get(id)?.name ?? id).join(", ")}. They are listed below and show as dotted gaps on the map, which is missing geography and not unallocated area.
-        </Note>
-      ) : null}
-      <details className="text-xs leading-5 text-ink-muted">
-        <summary className="cursor-pointer font-medium text-primary-ink">How blocks are matched</summary>
-        <p className="mt-1">Block-to-district parentage is the district code printed in the LGD block report. Outlines are matched to blocks by name and stay provisional.</p>
-      </details>
-    </div>
-  );
-}
-
-function FeatureDetails({ model, id, shapeIds, layerReady, onSelect }: DetailsPanelProps & { id: string }) {
-  const feature = model.featureById.get(id)!;
-  const { districtName, unitLabel } = makeLabels(model);
-
-  if (feature.kind === "district") {
-    const roll = model.districtRollup.get(id)!;
-    const blocks = model.dataset.features.filter((f) => f.kind === "block" && f.districtId === id);
-    return (
-      <div className="space-y-5" data-testid="details-district" data-feature-id={id}>
-        <header>
-          <p className="text-xs text-ink-muted">Official district · LGD code {feature.lgdCode} · {id}</p>
-          <h3 className="mt-0.5 text-lg font-semibold text-ink">{feature.name}</h3>
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            <Badge>{shapeIds.has(id) ? "Outline available" : layerReady ? "No outline" : "Layer not loaded"}</Badge>
-          </div>
-        </header>
-        <details className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs leading-5 text-ink-muted">
-          <summary className="cursor-pointer font-medium text-primary-ink">Districts and sales territories</summary>
-          <p className="mt-1.5">
-            This is an official administrative district. The company’s sales territories (the workbook’s DISTRICT labels) are a different grouping and are not joined to it.
+    <ul className="space-y-2.5" data-testid="people-by-role">
+      {people.managers.length > 0 ? (
+        <li data-testid="place-managers">
+          <p className="text-xs font-medium text-ink-muted">
+            {MANAGERS_HEADING} <span className="font-normal">· oversee this place, not counted in the people number</span>
           </p>
-        </details>
-        <Section title={`Blocks in this district (${blocks.length})`}>
-          {blocks.length === 0 ? (
-            <p className="text-ink-muted">The LGD block report lists no block under this district. Any urban units or wards are not in the supplied data, so nothing is drawn or counted for them.</p>
-          ) : (
-            <>
-              <StateBar counts={roll.byState} total={roll.blocks} label={`Blocks in ${feature.name}`} compact />
-              <p className="text-xs text-ink-muted">
-                {roll.withBoundary} of {roll.blocks} blocks have a provisional outline. The counts roll up by block, not by sales-territory label.
-              </p>
-              <GeoConfidence model={model} districtId={id} shapeIds={shapeIds} />
-              <ul className="space-y-1">
-                {blocks.map((block) => (
-                  <li key={block.id}>
-                    <RowButton onClick={() => onSelect({ kind: "feature", id: block.id })}>
-                      <span>{block.name}</span>
-                      <StateChip state={model.featureAllocation.get(block.id)!.state} />
-                    </RowButton>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
-        </Section>
-      </div>
-    );
-  }
+          <ul className="mt-1 flex flex-wrap gap-1.5">
+            {people.managers.map((m) => (
+              <li key={m.name} className="rounded-lg border border-line px-2 py-1 text-sm text-ink">
+                <span className="font-medium">{m.name}</span>
+                <span className="block text-xs text-ink-muted">{m.roles.map((r) => ROLE_NAME[r] ?? r).join(" · ")}</span>
+              </li>
+            ))}
+          </ul>
+        </li>
+      ) : null}
+      {roles.map((role) => (
+        <li key={role}>
+          <p className="text-xs font-medium text-ink-muted">{ROLE_NAME[role] ?? role}</p>
+          <ul className="mt-1 flex flex-wrap gap-1.5">
+            {people.byRole[role].map((name) => (
+              <li key={name} className="rounded-lg bg-surface-muted px-2 py-1 text-sm font-medium text-ink">
+                {name}
+              </li>
+            ))}
+            {people.vacantByRole[role] > 0 ? (
+              <li className="rounded-lg border border-dashed border-line-strong px-2 py-1 text-sm text-ink-muted">
+                Vacant{people.vacantByRole[role] > 1 ? ` × ${people.vacantByRole[role]}` : ""}
+              </li>
+            ) : null}
+          </ul>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
-  const allocation = model.featureAllocation.get(id)!;
+function PlaceDetails({ model, team, shapeIds, layerReady, onSelect, id, fromRow }: DetailsPanelProps & { id: string; fromRow?: string }) {
+  const feature = model.featureById.get(id)!;
+  const people = team.byPlace.get(id);
+  const district = feature.districtId ? model.featureById.get(feature.districtId) : undefined;
   const drawn = shapeIds.has(id);
+  const units = (people?.unitIds ?? []).map((uid) => model.unitById.get(uid)!).filter(Boolean);
   return (
     <div className="space-y-5" data-testid="details-feature" data-feature-id={id}>
-      <header>
-        <p className="text-xs text-ink-muted">Official block · LGD code {feature.lgdCode} · {id}</p>
-        <h3 className="mt-0.5 text-lg font-semibold text-ink">{feature.name}</h3>
-        <p className="text-xs text-ink-muted">
-          {districtName(feature.districtId)} · {formatCount(feature.villageRows ?? 0)} village rows in the LGD report
-        </p>
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          <StateChip state={allocation.state} />
-          <Badge>{drawn ? "Provisional outline" : layerReady ? "No outline" : "Layer not loaded"}</Badge>
+      <Hero eyebrow={<>Place{district ? ` in ${district.name}` : ""}</>} title={feature.name}>
+        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+          <BandChip band={people?.band.key ?? null} />
+          {people ? (
+            <span className="text-sm text-ink" data-testid="place-headcount">
+              <strong className="font-semibold">{people.people}</strong> {people.people === 1 ? "person" : "people"}
+              <span className="text-ink-muted">
+                {" "}
+                · {people.fieldStaff} field staff{people.vacancies > 0 ? ` · ${people.vacancies} vacant` : ""}
+              </span>
+            </span>
+          ) : null}
         </div>
-      </header>
+      </Hero>
 
-      <Section title="Why this state">
-        <p>{STATE_MEANING[allocation.state]}</p>
-        {allocation.claimants.length === 0 && allocation.contestedBy.length === 0 ? (
-          <Note>
-            No workbook row is linked to this official block. That means its allocation is <strong>not known</strong>. It does not mean it is unallocated or unstaffed.
-            {allocation.possibleRows.length > 0 ? " Some rows resemble its name; see below." : ""}
-          </Note>
-        ) : null}
-        {allocation.claimants.length + allocation.contestedBy.length >= 2 ? (
-          <Note tone="warn">More than one row claims, or could mean, this block. No row is chosen over another.</Note>
-        ) : null}
+      <Section title="Who works here">
+        {people ? <PeopleByRole people={people} /> : <p className="text-ink-muted">Nobody is listed for this place.</p>}
+        {people && people.band.key === "low" ? <Note tone="warn">Only {BAND_RANGE.low} work here: the Globe marks it red, hire here first.</Note> : null}
       </Section>
 
-      {allocation.claimants.length > 0 ? (
-        <Section title="Rows linked to this block">
+      <TeamChangeLink />
+
+      {units.length > 0 ? (
+        <Section title={units.length === 1 ? "From the sheet" : `From the sheet (${units.length} rows, combined here)`}>
           <ul className="space-y-1.5">
-            {allocation.claimants.map((unitId) => (
-              <li key={unitId}>
-                <RowButton onClick={() => onSelect({ kind: "unit", id: unitId })}>
-                  <span className="text-sm">{unitLabel(unitId)}</span>
-                  <StateChip state={model.unitAllocation.get(unitId)!.state} />
-                </RowButton>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-      {allocation.contestedBy.length > 0 ? (
-        <Section title="Rows with an ambiguous label that could mean this block">
-          <ul className="space-y-1.5">
-            {allocation.contestedBy.map((unitId) => (
-              <li key={unitId}>
-                <RowButton onClick={() => onSelect({ kind: "unit", id: unitId })}>
-                  <span className="text-sm">{unitLabel(unitId)}</span>
-                </RowButton>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      ) : null}
-      {allocation.possibleRows.length > 0 ? (
-        <Section title="Rows that only resemble its name (not linked)">
-          <ul className="space-y-1.5">
-            {allocation.possibleRows.map((unitId) => (
-              <li key={unitId}>
-                <RowButton onClick={() => onSelect({ kind: "unit", id: unitId })}>
-                  <span className="text-sm">{unitLabel(unitId)}</span>
-                </RowButton>
-              </li>
-            ))}
+            {units.map((unit) => {
+              const territory = model.territoryById.get(unit.salesTerritoryId);
+              return (
+                <li key={unit.id} className="text-xs leading-5 text-ink-muted" data-unit-id={unit.id}>
+                  <span className="font-medium text-ink">{unit.blockLabel.trim()}</span>
+                  {unit.sourceRow > 0 ? ` · sheet row ${unit.sourceRow}` : " · added on the Globe"}
+                  {territory ? (
+                    <>
+                      {" · sales territory "}
+                      <button type="button" className="font-medium text-primary-ink underline-offset-2 hover:underline" onClick={() => onSelect({ kind: "territory", id: territory.id })}>
+                        {territory.label}
+                      </button>
+                    </>
+                  ) : null}
+                  {fromRow === unit.id ? <span className="ml-1 rounded bg-primary-soft px-1 text-primary-ink">picked</span> : null}
+                </li>
+              );
+            })}
           </ul>
         </Section>
       ) : null}
 
-      <Section title="Boundary">
-        {feature.boundary ? (
-          <>
-            <p>
-              Outline from OpenStreetMap relation{" "}
-              <a className="font-medium text-primary-ink underline" href={`https://www.openstreetmap.org/relation/${feature.boundary.relationId}`} target="_blank" rel="noopener noreferrer">
-                {feature.boundary.relationId}
-              </a>
-              , matched to this official block by exact name within its district. Provisional and unreviewed.
-            </p>
-          </>
-        ) : (
-          <Note>No outline: {feature.boundaryGap}</Note>
-        )}
+      <Section title="On the map">
+        <p className="text-xs leading-5 text-ink-muted">
+          {drawn
+            ? "Drawn with a provisional outline, the same one the Globe draws."
+            : !layerReady
+              ? "The outlines are not loaded, so nothing is drawn."
+              : `No outline: ${feature.boundaryGap ?? "the Globe has none for this place."} Its people are still counted.`}
+        </p>
       </Section>
     </div>
   );
 }
 
-function TerritoryDetails({ model, id, shapeIds, onSelect }: DetailsPanelProps & { id: string }) {
+function DistrictDetails({ model, team, shapeIds, onSelect, id }: DetailsPanelProps & { id: string }) {
+  const feature = model.featureById.get(id)!;
+  const d = team.byDistrict.get(id);
+  const places = model.dataset.features
+    .filter((f) => f.kind === "block" && f.districtId === id)
+    .map((f) => ({ feature: f, people: team.byPlace.get(f.id) }))
+    .sort((a, b) => (a.people?.people ?? 0) - (b.people?.people ?? 0) || a.feature.name.localeCompare(b.feature.name));
+  return (
+    <div className="space-y-5" data-testid="details-district" data-feature-id={id}>
+      <Hero eyebrow="District" title={feature.name}>
+        {d && d.places > 0 ? (
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <BandChip band={d.band?.key ?? null} />
+            <span className="text-sm text-ink">
+              <strong className="font-semibold">{d.average!.toFixed(1)}</strong> people per place
+              <span className="text-ink-muted"> · {plural(d.places, "place")} · {formatCount(d.people)} different people</span>
+            </span>
+          </div>
+        ) : (
+          <p className="mt-1 text-sm text-ink-muted">The sheet lists no place here.</p>
+        )}
+      </Hero>
+      {d && d.places > 0 ? (
+        <>
+          <Section title="Places by people">
+            <BandBar counts={d.byBand} label={`Places in ${feature.name}`} />
+          </Section>
+          <Section title="Places, fewest people first">
+            <ul className="space-y-1.5">
+              {places.map(({ feature: place, people }) => (
+                <li key={place.id}>
+                  <RowButton onClick={() => onSelect({ kind: "feature", id: place.id })}>
+                    <span className="min-w-0">
+                      <span className="block truncate font-medium text-ink">{place.name}</span>
+                      {shapeIds.has(place.id) ? null : <span className="block text-xs text-ink-muted">no outline on the map</span>}
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-ink-muted">
+                      {people ? `${people.people} ${people.people === 1 ? "person" : "people"}` : "nobody"}
+                      <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: people?.band.colour ?? "#8796b0" }} />
+                    </span>
+                  </RowButton>
+                </li>
+              ))}
+            </ul>
+          </Section>
+        </>
+      ) : null}
+      <TeamChangeLink />
+    </div>
+  );
+}
+
+function TerritoryDetails({ model, team, onSelect, id }: DetailsPanelProps & { id: string }) {
   const territory = model.territoryById.get(id)!;
-  const row = model.summary.byTerritory.find((t) => t.territoryId === id)!;
-  const withoutShape = territory.unitIds.filter((uid) => {
-    const fid = model.links.get(uid)!.featureId;
-    return !(fid && shapeIds.has(fid));
-  });
+  const placeIds = [...new Set(territory.unitIds.map((uid) => model.links.get(uid)?.featureId).filter((f): f is string => !!f))];
   return (
     <div className="space-y-5" data-testid="details-territory" data-territory-id={id}>
-      <header>
-        <p className="text-xs text-ink-muted">Sales territory · {id}</p>
-        <h3 className="mt-0.5 text-lg font-semibold text-ink">{territory.label}</h3>
-        <p className="text-xs text-ink-muted">{plural(territory.unitIds.length, "workbook row")}</p>
-      </header>
-      <Note>
-        A sales territory is the company’s grouping of the block rows listed under this label. It is not an administrative district. Its place on the map is the set of outlines linked to its rows, nothing more.
-      </Note>
-      <Section title="Allocation states of its rows">
-        <StateBar counts={row.byState} total={row.units} label={`Rows in ${territory.label}`} compact />
-      </Section>
-      <Section title="Geography">
-        <p>
-          {row.withBoundary} of {row.units} rows have a provisional outline (highlighted on the map).{" "}
-          {withoutShape.length > 0 ? `${withoutShape.length} have none and are listed below.` : ""}
+      <Hero eyebrow="Sales territory (the sheet's DISTRICT column)" title={territory.label}>
+        <p className="mt-1 text-sm text-ink">
+          {plural(placeIds.length, "place")} <span className="text-ink-muted">· highlighted on the map</span>
         </p>
-      </Section>
-      <Section title="Rows">
-        <ul className="space-y-1">
-          {territory.unitIds.map((uid) => {
-            const unit = model.unitById.get(uid)!;
-            const fid = model.links.get(uid)!.featureId;
+      </Hero>
+      <Section title="Its places">
+        <ul className="space-y-1.5">
+          {placeIds.map((placeId) => {
+            const people = team.byPlace.get(placeId);
             return (
-              <li key={uid}>
-                <RowButton onClick={() => onSelect({ kind: "unit", id: uid })}>
-                  <span>
-                    {unit.blockLabel.trim()}
-                    <span className="block text-xs text-ink-muted">{fid && shapeIds.has(fid) ? "provisional outline" : "no outline"}</span>
+              <li key={placeId}>
+                <RowButton onClick={() => onSelect({ kind: "feature", id: placeId })}>
+                  <span className="truncate font-medium text-ink">{model.featureById.get(placeId)?.name ?? placeId}</span>
+                  <span className="flex shrink-0 items-center gap-2 text-xs tabular-nums text-ink-muted">
+                    {people ? `${people.people} ${people.people === 1 ? "person" : "people"}` : "nobody"}
+                    <span aria-hidden="true" className="size-2.5 rounded-sm" style={{ background: people?.band.colour ?? "#8796b0" }} />
                   </span>
-                  <StateChip state={model.unitAllocation.get(uid)!.state} />
                 </RowButton>
               </li>
             );
@@ -476,65 +265,52 @@ function TerritoryDetails({ model, id, shapeIds, onSelect }: DetailsPanelProps &
   );
 }
 
-/** One headline figure with its denominator named, so the two counts on this panel are never read as the same metric. */
-function Metric({ title, value, unit, note, hint, align }: { title: string; value: string; unit: string; note: string; hint: ReactNode; align: "left" | "right" }) {
-  return (
-    <div className="rounded-xl border border-line bg-canvas p-3" data-testid={`metric-${title.toLowerCase().replace(/\s+/g, "-")}`}>
-      <p className="flex items-center gap-0.5 text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-muted">
-        {title}
-        <InfoTip label={`About ${title}`} align={align}>
-          {hint}
-        </InfoTip>
-      </p>
-      <p className="mt-0.5 text-2xl font-semibold leading-8 tracking-tight tabular-nums text-ink">{value}</p>
-      <p className="text-xs font-medium text-ink">{unit}</p>
-      <p className="mt-0.5 text-xs leading-4 text-ink-muted">{note}</p>
-    </div>
-  );
-}
+const GUIDE_STEPS = [
+  { title: "Pick a district", text: "Click it on the map, or choose it from the list below." },
+  { title: "Click a place", text: "See who works there and how many people it has." },
+  { title: "Change the team on the Globe", text: "Someone joined, left or moved? Use “Make a team change”. It shows here too." },
+] as const;
 
-function NothingSelected({ model, districtList }: { model: TerritoryModel; districtList?: ReactNode }) {
-  const s = model.summary;
+/** What the panel shows before anything is picked: how to use the page, the places by colour, and the districts to start from. */
+function NothingSelected({ model, team, districtList }: { model: TerritoryModel; team: TeamPeople; districtList?: ReactNode }) {
+  const source = model.dataset.meta.source;
   return (
-    <div className="space-y-5" data-testid="details-empty">
-      <div className="flex gap-3 rounded-xl border border-primary/20 bg-primary-soft p-3.5">
-        <svg aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="mt-0.5 shrink-0 text-primary-ink">
-          <path d="M5 3.5 15.5 9l-4.3 1.5L9.5 15 5 3.5Z" />
-        </svg>
-        <div>
-          <p className="text-[0.6875rem] font-semibold uppercase tracking-wider text-primary-ink">Selection</p>
-          <p className="mt-0.5 text-sm text-ink">Nothing selected. Choose an outline on the map or an area from the list. Both select by internal ID.</p>
-        </div>
-      </div>
-      <section aria-label="Figures on this map" className="space-y-2">
-        <div className="grid grid-cols-2 gap-2">
-          <Metric
-            title="Block Coverage"
-            value={formatCount(s.blocks.total)}
-            unit="reference blocks"
-            note={`${formatCount(s.blocks.withBoundary)} have a provisional outline`}
-            align="left"
-            hint="Blocks in the current reference list (a Local Government Directory extract). The total has not been independently verified as the official total."
-          />
-          <Metric
-            title="Workbook Records"
-            value={formatCount(s.units.total)}
-            unit="source records"
-            note={`under ${plural(model.dataset.salesTerritories.length, "sales territory", "sales territories")}`}
-            align="right"
-            hint="Rows in the company workbook. This is a different count from the reference blocks, and the two are not reconciled here."
-          />
-        </div>
-        <p className="text-xs leading-5 text-ink-muted">
-          {formatCount(s.blocks.withBoundary)} of {formatCount(s.blocks.total)} blocks in the reference list and {formatCount(s.districts.withBoundary)} districts have provisional outlines. Everything else is listed without a drawn boundary rather than given an invented one. The block total has not been independently verified as the official total.
-        </p>
+    <div className="space-y-6" data-testid="details-empty">
+      <section aria-labelledby="details-guide-title">
+        <h3 id="details-guide-title" className="text-sm font-semibold text-ink">
+          How to use this page
+        </h3>
+        <ol className="mt-3 space-y-3">
+          {GUIDE_STEPS.map((step, i) => (
+            <li key={step.title} className="flex gap-3">
+              <span aria-hidden="true" className="grid size-6 shrink-0 place-items-center rounded-full bg-primary-soft text-xs font-semibold text-primary-ink">
+                {i + 1}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium leading-6 text-ink">{step.title}</p>
+                <p className="text-xs leading-5 text-ink-muted">{step.text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
       </section>
-      <Section title="Records by allocation state">
-        <StateBar counts={s.units.byState} total={s.units.total} label="Workbook rows" compact />
+      {/* When the district rail is beside the map it shows the same bar; one is enough. */}
+      <Section title="Places by people" className={PANEL_LIST_HIDES_FOR_RAIL}>
+        <BandBar counts={team.summary.byBand} label="Places by people" />
       </Section>
+      <p className="flex gap-2 rounded-xl bg-surface-muted/70 px-3 py-2.5 text-xs leading-5 text-ink-muted" data-testid="details-source">
+        <svg aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" className="mt-[3px] shrink-0">
+          <circle cx="10" cy="10" r="7.25" />
+          <path d="M10 9v4.5M10 6.5v.01" />
+        </svg>
+        <span>
+          The same team as the Globe: {formatCount(team.summary.people)} people in {formatCount(team.summary.places)} places, from the area-mapping sheet
+          {source && source.teamVersion > 0 && source.teamSummary ? <> with the latest team change: “{source.teamSummary.replace(/.$/, "")}”</> : null}.
+        </span>
+      </p>
       {districtList ? (
         <Section title="Districts" className={PANEL_LIST_HIDES_FOR_RAIL}>
-          <p className="text-xs text-ink-muted">Pick a district to open it on the map. Each row shows its blocks with provisional outlines.</p>
+          <p className="text-xs text-ink-muted">Pick one to open it on the map. The number is people per place there.</p>
           {districtList}
         </Section>
       ) : null}
@@ -551,10 +327,12 @@ export function DetailsPanel(props: DetailsPanelProps) {
       : selection.kind === "feature"
         ? model.featureById.has(selection.id)
         : model.territoryById.has(selection.id));
+  const unitPlace = selection?.kind === "unit" && valid ? model.links.get(selection.id)?.featureId : null;
 
   return (
-    <Card as="aside" aria-label="Details" className="flex flex-col" data-testid="details-panel">
-      <header className="sticky top-0 z-10 flex min-h-14 items-center justify-between gap-3 rounded-t-card border-b border-line bg-surface px-5 py-3">
+    // On a wide screen the panel is as tall as the map frame and scrolls inside, so the page does not grow with it.
+    <Card as="aside" aria-label="Details" className="flex flex-col overflow-hidden border border-line/80 lg:h-[calc(100dvh-6rem)] lg:min-h-[38rem]" data-testid="details-panel">
+      <header className="z-10 flex min-h-14 shrink-0 items-center justify-between gap-3 border-b border-line/80 bg-surface px-5 py-3">
         <h2 className="text-base font-semibold tracking-tight text-ink">Details</h2>
         {props.selection && valid ? (
           <button type="button" className={buttonClass} onClick={() => props.onSelect(null)}>
@@ -562,13 +340,21 @@ export function DetailsPanel(props: DetailsPanelProps) {
           </button>
         ) : null}
       </header>
-      <div className="p-5">
+      <div className="p-5 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
         {!selection || !valid ? (
-          <NothingSelected model={model} districtList={props.districtList} />
+          <NothingSelected model={model} team={props.team} districtList={props.districtList} />
         ) : selection.kind === "unit" ? (
-          <UnitDetails {...props} id={selection.id} />
+          unitPlace ? (
+            <PlaceDetails {...props} id={unitPlace} fromRow={selection.id} />
+          ) : (
+            <p className="text-sm text-ink-muted">This sheet row is not placed on the map.</p>
+          )
         ) : selection.kind === "feature" ? (
-          <FeatureDetails {...props} id={selection.id} />
+          model.featureById.get(selection.id)!.kind === "district" ? (
+            <DistrictDetails {...props} id={selection.id} />
+          ) : (
+            <PlaceDetails {...props} id={selection.id} />
+          )
         ) : (
           <TerritoryDetails {...props} id={selection.id} />
         )}

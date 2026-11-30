@@ -8,24 +8,25 @@ import { decodeGeometry, pointInPolygons } from "../../src/features/globe/shapes
 import { projectManifest } from "../../src/features/globe/overlay-projection.server.ts";
 import type { ServerManifest } from "../../src/features/globe/server-types.ts";
 import type { GlobeOverlay } from "../../src/features/globe/types.ts";
-import type { TerritoryDataset } from "../../src/features/territory/types.ts";
+import { readWorkbook } from "../../scripts/lib/workbook.ts";
+import { sourcePath, SOURCES } from "../../scripts/lib/sources.ts";
 
 /**
- * Checks the globe build (scripts/globe/build-area-map.mts) against the area-mapping sheet as the workspace build read it
- * (data/generated/dataset.json, `units`): every sheet row is on the map exactly once (or reported as outside the state),
- * every person in a row is shown for that row's place, and every outline lies inside its district. Needs
- * `npm run data:build` and `npm run data:build-globe`.
+ * Checks the globe build (scripts/globe/build-area-map.mts) against the team sheet (scripts/lib/sources.ts, read with
+ * scripts/lib/workbook.ts): every sheet row is on the map exactly once (or reported as outside the state),
+ * every person in a row (managers included) is shown for that row's place, and every outline lies inside its district.
+ * Needs `npm run data:build-globe`.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const overlayPath = join(ROOT, "data", "generated", "globe-overlay.json");
-const datasetPath = join(ROOT, "data", "generated", "dataset.json");
+const sheetPath = sourcePath(SOURCES.find((s) => s.key === "workbook")!);
 const layerPath = join(ROOT, "data", "generated", "globe-boundaries.json");
-const ready = existsSync(overlayPath) && existsSync(datasetPath) && existsSync(layerPath);
+const ready = existsSync(overlayPath) && existsSync(sheetPath) && existsSync(layerPath);
 
-describe("globe overlay manifest", { skip: ready ? false : "run npm run data:build and npm run data:build-globe first" }, () => {
+describe("globe overlay manifest", { skip: ready ? false : "run npm run data:build-globe first" }, async () => {
   const manifest = ready ? projectManifest(JSON.parse(readFileSync(overlayPath, "utf8")) as ServerManifest) : (null as never);
   const layerData = ready ? (JSON.parse(readFileSync(layerPath, "utf8")) as unknown) : (null as never);
-  const dataset = ready ? (JSON.parse(readFileSync(datasetPath, "utf8")) as TerritoryDataset) : (null as never);
+  const sheet = ready ? await readWorkbook(sheetPath) : (null as never);
   // What the app draws: the manifest joined to the path data the globe's route handler serves (src/features/globe/layer-merge.ts).
   const merged = ready ? mergeLayer(manifest, layerData) : (null as never);
   const overlay: GlobeOverlay = merged.ok ? merged.overlay : (null as never);
@@ -48,7 +49,7 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
   it("is stamped provisional, attributed and licensed, and names the sheet as the only source of who works where", () => {
     assert.match(overlay.meta.status, /^Provisional/);
     assert.match(overlay.meta.status, /not official boundaries/);
-    assert.match(overlay.meta.status, /only from the area-mapping sheet/);
+    assert.match(overlay.meta.status, /only from the team sheet/);
     assert.equal(overlay.meta.licence, "Open Database Licence (ODbL) 1.0");
     assert.match(overlay.meta.attribution, /OpenStreetMap contributors/);
   });
@@ -109,6 +110,8 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
     rakesh: "rakesh sarkar",
     dipankar: "dipankar paul",
     biman: "biman sanyal",
+    // The same GM in two territories, confirmed by the user (area-mapping.config.ts PERSON_NAME_FIXES).
+    "kaushik sen": "koushik sen",
   };
   /** The build's display form: spacing collapsed, case folded, an accidentally doubled last word dropped, corrections. */
   const fold = (name: string) => {
@@ -121,8 +124,8 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
   it("every sheet row is on the map exactly once, except the one row outside West Bengal", () => {
     const placed = server.blocks.flatMap((b) => b.records.map((r) => r.unitId));
     assert.equal(new Set(placed).size, placed.length, "no row is on two places");
-    assert.equal(dataset.units.length, 358);
-    const missing = dataset.units.filter((u) => !placed.includes(u.id)).map((u) => u.blockLabel);
+    assert.equal(sheet.units.length, 358);
+    const missing = sheet.units.filter((u) => !placed.includes(u.id)).map((u) => u.blockLabel);
     assert.deepEqual(missing, ["Jharkhand-W"], "only the Jharkhand row is not drawn");
     const meta = (server.meta as { sheet?: { rows: number; mappedRows: number } }).sheet;
     assert.deepEqual([meta?.rows, meta?.mappedRows], [358, 357]);
@@ -131,10 +134,10 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
   it("every person in every sheet row is shown, in their role, for that row's place, and nobody is added", () => {
     const byUnit = recordsByUnit();
     let people = 0;
-    for (const unit of dataset.units) {
+    for (const unit of sheet.units) {
       const found = byUnit.get(unit.id);
       if (!found) continue;
-      const expected = unit.slots
+      const expected = [...unit.slots, ...(unit.managers ?? [])]
         .flatMap((slot) => (slot.status === "vacant" ? [`${slot.role}:vacant`] : slot.names.filter((n) => n.trim()).map((n) => `${slot.role}:${fold(n)}`)))
         .sort();
       const actual = found.record.people.map((p) => (p.vacant ? `${p.role}:vacant` : `${p.role}:${fold(p.name!)}`)).sort();
@@ -144,11 +147,24 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
     assert.ok(people > 900, `${people} role entries checked`);
   });
 
-  it("every sheet row has its ASM, and every place is coloured as having a team", () => {
+  it("every place is coloured as having a team, and a row shows an ASM exactly when the sheet gives it one", () => {
+    const asmInSheet = new Map(sheet.units.map((u) => [u.id, u.slots.some((s) => s.role === "ASM" && s.status === "named")]));
     for (const block of server.blocks) {
       assert.equal(block.state, "represented", block.name);
-      for (const record of block.records) assert.ok(record.people.some((p) => p.role === "ASM" && p.name), `${block.name}: row ${record.unitId} has an ASM`);
+      for (const record of block.records) assert.equal(record.people.some((p) => p.role === "ASM" && p.name), asmInSheet.get(record.unitId), `${block.name}: row ${record.unitId}`);
     }
+  });
+
+  it("managers are listed but never counted: each place's headcount is its working team only", () => {
+    const work = new Set(["ASM", "PRIMARY", "SECONDARY", "DSO"]);
+    let managers = 0;
+    for (const block of server.blocks) {
+      const names = (keep: (role: string) => boolean) => new Set(block.records.flatMap((r) => r.people.filter((p) => p.name && !p.vacant && keep(p.role)).map((p) => p.name!.toLowerCase())));
+      assert.equal(block.staff, names((r) => work.has(r)).size, block.name);
+      managers += names((r) => !work.has(r)).size;
+    }
+    assert.ok(managers > 300, `${managers} manager entries across places`);
+    assert.equal(server.meta.sheet?.managers, 17);
   });
 
   it("a district is coloured only when the sheet lists a place in it; Kalimpong and Kolkata, which the sheet does not list, are not", () => {
@@ -170,7 +186,9 @@ describe("globe overlay manifest", { skip: ready ? false : "run npm run data:bui
 
   it("a place without an outline says why and is still listed in its district; no shape is invented for it", () => {
     const without = overlay.blocks.filter((b) => !b.geometry);
-    assert.equal(without.length, 11);
+    // Municipal areas and newer blocks OpenStreetMap has no boundary for (AREAS_WITHOUT_OUTLINE; towns in TOWN_OUTLINES are drawn).
+    assert.equal(without.length, overlay.meta.counts.blocks - overlay.meta.counts.blocksDrawn);
+    assert.ok(without.length >= 10 && without.length <= 11, `${without.length} places without an outline`);
     for (const block of without) {
       assert.match(block.id, /^GU-\d+$/, block.name);
       assert.match(block.noGeometryReason ?? "", /^No outline: /, block.name);

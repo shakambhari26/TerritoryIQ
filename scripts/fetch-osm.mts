@@ -1,6 +1,7 @@
 /**
  * Fetches OpenStreetMap administrative boundaries for West Bengal (districts,
- * admin_level 5, and development blocks, admin_level 6) through the public
+ * admin_level 5, and development blocks, admin_level 6), plus the town outlines
+ * listed in TOWN_OUTLINES (area-mapping.config.ts), through the public
  * Overpass API, and stores the raw responses under data/raw/osm/ with their
  * SHA-256 values.
  *
@@ -15,6 +16,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { TOWN_OUTLINES } from "../src/features/globe/area-mapping.config.ts";
 import { readLgdDistricts } from "./lib/lgd.ts";
 import { ROOT, SOURCES, sha256Buffer, sourcePath } from "./lib/sources.ts";
 
@@ -136,6 +138,10 @@ async function geometry(prefix: string, ids: number[], size: number) {
 }
 await geometry("districts-geom", districts.map((d) => d.id).sort((a, b) => a - b), 8);
 await geometry("blocks-geom", blocks.map((b) => b.id).sort((a, b) => a - b), 20);
+
+// 4b. Town outlines the sheet lists as their own place (closed ways, not admin relations; see TOWN_OUTLINES).
+const townWays = [...new Set(Object.values(TOWN_OUTLINES).map((t) => t.osmWay))].sort((a, b) => a - b);
+if (townWays.length) await overpass("places-geom-01.json", `[out:json][timeout:300];way(id:${townWays.join(",")});out geom;`);
 
 // 5. Record provenance of this run (merged with any earlier run).
 const manifestPath = path.join(OUT_DIR, "manifest.json");

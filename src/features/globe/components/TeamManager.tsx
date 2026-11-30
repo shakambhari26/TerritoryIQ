@@ -61,7 +61,7 @@ export function TeamManager({ teamVersion, blocks, districts }: { teamVersion: n
     setMessage(null);
     setPreview(null);
     if (!/\.xlsx$/i.test(picked.name)) {
-      setMessage({ ok: false, text: "Choose an Excel .xlsx file in the same layout as the area-mapping sheet." });
+      setMessage({ ok: false, text: "Choose an Excel .xlsx team sheet: the area-mapping layout, or the District / Person / Designation / Block layout with its Dump sheet." });
       return;
     }
     setBusy("reading");
@@ -115,7 +115,7 @@ export function TeamManager({ teamVersion, blocks, districts }: { teamVersion: n
   const removed = preview?.changes.reduce((n, c) => n + c.removed.length, 0) ?? 0;
 
   return (
-    <section aria-labelledby="team-manager-title" className="mt-4 rounded-card bg-surface p-4 shadow-card" data-testid="team-manager">
+    <section id="team-manager" aria-labelledby="team-manager-title" className="mt-4 scroll-mt-6 rounded-card bg-surface p-4 shadow-card" data-testid="team-manager">
       {/* The main way to keep the team right: record one change, with who, where, why and from when. */}
       <div className="overflow-hidden rounded-2xl bg-[linear-gradient(135deg,#eaf2ff_0%,#ffffff_55%,#f6f3ff_100%)] p-4 ring-1 ring-line sm:p-5" data-testid="team-change-hero">
         <div className="flex flex-wrap items-start justify-between gap-3">

@@ -3,11 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
-import { GlobeRenderer, webglAvailable, type FeatureRef, type Pin } from "../GlobeRenderer";
+import { GlobeRenderer, webglAvailable, type FeatureRef, type Pin, type PinPerson } from "../GlobeRenderer";
 import { fetchBoundaryLayer, LayerRequestError } from "../layer-client";
+import { fetchIndiaLayer } from "../india-layer-client";
+import { INDIA_LAYER } from "../layer-identity";
 import { mergeLayer, type MergeOutcome } from "../layer-merge";
 import { arrivalWithoutOutlines, canReveal } from "../outline-gate";
-import { bandFor, NO_FILTER, ROLE_COLOUR, ROLE_NAME, ROLE_ORDER, staffPaint, type StaffFilter } from "../staffing";
+import { bandFor, isManager, MANAGER_ROLES, NO_FILTER, ROLE_COLOUR, ROLE_NAME, staffPaint, WORK_ROLES, type StaffFilter } from "../staffing";
 import { MapGuide } from "./MapGuide";
 import { StaffFilterPanel } from "./StaffFilter";
 import { TeamChat } from "./TeamChat";
@@ -19,6 +21,22 @@ import type { GlobeManifest, Level, Phase } from "../types";
 import { GlobeFallback } from "./GlobeFallback";
 import { GlobeDetails, SearchBox } from "./GlobePanel";
 import { useDistrictTeam } from "./TeamSection";
+import { LensSwitch } from "../lenses/components/LensSwitch";
+import { NetworkDetails } from "../lenses/components/NetworkDetails";
+import { NetworkGuide } from "../lenses/components/NetworkGuide";
+import { NetworkInsights } from "../lenses/components/NetworkInsights";
+import { MonthFilter } from "../lenses/components/MonthFilter";
+import { lookupForMonth, networkForMonth, validMonth, type MonthPick } from "../lenses/network-month";
+import { countBand, countsByPlace, formatVolume, isTown, networkPaint, NO_NETWORK_FILTER, percent, withTowns, type NetworkFilter } from "../lenses/network-paint";
+import type { NetworkManifest } from "../lenses/network-types";
+import { CUSTOMER_LENS, DEALER_LENS, LENSES, lensById, OTHER_TYPE_COLOUR, plural, type LensId } from "../lenses/registry";
+import { useNetworkLookup } from "../lenses/use-network";
+import { CustomerDetails } from "../lenses/components/CustomerDetails";
+import { CustomerGuide } from "../lenses/components/CustomerGuide";
+import { CustomerInsights } from "../lenses/components/CustomerInsights";
+import { bandOf, customerPaint, DISTRICT_BANDS, NO_CUSTOMER_FILTER, type CustomerFilter } from "../lenses/customer-paint";
+import type { CustomerManifest } from "../lenses/customer-types";
+import { useCustomerLookup } from "../lenses/use-customers";
 
 interface Selection {
   level: Level;
@@ -49,8 +67,16 @@ function placeName(view: GlobeManifest, s: Selection): string {
   return "the globe";
 }
 
+/** What the two levels of a map are called: West Bengal's districts and blocks, or India's states and districts. */
+interface PlaceWords {
+  area: string;
+  unit: string;
+}
+const WB_WORDS: PlaceWords = { area: "district", unit: "block" };
+const INDIA_WORDS: PlaceWords = { area: "state", unit: "district" };
+
 /** Where the outline data is, always on screen, whatever the textures are doing; with the credits the data and the Earth owe. */
-function OutlineDataStrip({ layer, onRetry, drawn, attribution }: { layer: LayerState; onRetry: () => void; drawn: { districts: number; blocks: number }; attribution: string }) {
+function OutlineDataStrip({ layer, onRetry, drawn, attribution, words }: { layer: LayerState; onRetry: () => void; drawn: { districts: number; blocks: number }; attribution: string; words: PlaceWords }) {
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line bg-surface-muted px-4 py-2 text-xs text-ink-muted">
       <div className="flex min-w-0 flex-[2_1_20rem] flex-wrap items-center gap-x-3 gap-y-1" data-testid="globe-outlines-status" data-state={layer.status}>
@@ -62,7 +88,7 @@ function OutlineDataStrip({ layer, onRetry, drawn, attribution }: { layer: Layer
         ) : null}
         {layer.status === "ready" ? (
           <p role="status" className="min-w-0 flex-1">
-            {drawn.districts} district and {drawn.blocks} block outlines drawn.
+            {drawn.districts} {words.area} and {drawn.blocks} {words.unit} outlines drawn.
           </p>
         ) : null}
         {layer.status === "unavailable" ? (
@@ -129,14 +155,35 @@ function CollapseButton({ label, onClick, className }: { label: string; onClick:
   );
 }
 
+/** The customer lens's own map of India and its counts. Null when either has not been built (the lens is not offered). */
+interface IndiaWorld {
+  manifest: GlobeManifest;
+  layer: LayerState;
+  onRetryLayer: () => void;
+  customers: CustomerManifest;
+}
+
 interface StageProps {
   manifest: GlobeManifest;
   layer: LayerState;
   onRetryLayer: () => void;
   aiEnabled: boolean;
+  /** The dealer lens's counts, or null when it has not been built (then only the sales lens is offered). */
+  network: NetworkManifest | null;
+  india: IndiaWorld | null;
+  /** Asks for the India outline file; it is fetched only once the customer lens is first opened. */
+  onWantIndia: () => void;
+  initialLens: LensId;
 }
 
-function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
+/** The lens to start in: the one asked for, when it was built; otherwise the sales team. */
+function startLens(initial: LensId, network: NetworkManifest | null, india: IndiaWorld | null): LensId {
+  if (initial === "dealers" && network) return "dealers";
+  if (initial === "customers" && india) return "customers";
+  return "sales";
+}
+
+function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled, network, india, onWantIndia, initialLens }: StageProps) {
   const reducedMotion = usePrefersReducedMotion();
   const hostRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -171,16 +218,35 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
   const revealRef = useRef<() => void>(() => {});
   const arrivalRef = useRef<(kind: "home" | "select") => void>(() => {});
 
+  // ------------------------------------------------------------ lenses --
+  // The sales and dealer lenses share the map of West Bengal; a network lens (dealers) adds its towns (no outline, never
+  // drawn) so they can be searched and selected. The customer lens has its own map of India (states, then districts), so
+  // switching to or from it changes the map itself: the "world". Navigation, search and names read `lensView`.
+  const [lens, setLens] = useState<LensId>(() => startLens(initialLens, network, india));
+  const custLens = lens === "customers" && india ? CUSTOMER_LENS : null;
+  const customers = custLens ? india!.customers : null;
+  const layer = custLens ? india!.layer : wbLayer;
+  const onRetryLayer = custLens ? india!.onRetryLayer : wbRetry;
+  const words = custLens ? INDIA_WORDS : WB_WORDS;
+  const netLens = lens === "dealers" && network ? DEALER_LENS : null;
+
   // What the page lists and describes: the validated manifest, or, once the outlines have joined it, the joined
   // overlay (which also drops any outline the join refused). Both carry the same validated summaries.
   const outlinesOverlay = layer.status === "ready" ? layer.outcome.overlay : null;
-  const view: GlobeManifest = outlinesOverlay ?? manifest;
-  const viewRef = useRef(view);
+  const view: GlobeManifest = outlinesOverlay ?? (custLens ? india!.manifest : manifest);
+  useEffect(() => {
+    if (custLens) onWantIndia();
+  }, [custLens, onWantIndia]);
+  const lensView = useMemo(() => (netLens ? withTowns(view, network) : view), [netLens, view, network]);
+  const viewRef = useRef(lensView);
   const layerStatusRef = useRef(layer.status);
+  const wordsRef = useRef(words);
+  // Set when the lens switches to the other map: once that map is the view, the camera flies to its whole area.
+  const pendingWorldFly = useRef(false);
 
-  const targets = useMemo(() => buildTargets(view), [view]);
-  const districtsById = useMemo(() => new Map(view.districts.map((d) => [d.id, d])), [view.districts]);
-  const blocksById = useMemo(() => new Map(view.blocks.map((b) => [b.id, b])), [view.blocks]);
+  const targets = useMemo(() => buildTargets(lensView), [lensView]);
+  const districtsById = useMemo(() => new Map(lensView.districts.map((d) => [d.id, d])), [lensView.districts]);
+  const blocksById = useMemo(() => new Map(lensView.blocks.map((b) => [b.id, b])), [lensView.blocks]);
   const district = selection.districtId ? (districtsById.get(selection.districtId) ?? null) : null;
   const block = selection.blockId ? (blocksById.get(selection.blockId) ?? null) : null;
 
@@ -189,33 +255,101 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
     setSelection(next);
   }, []);
 
-  const nameOf = useCallback((s: Selection) => placeName(view, s), [view]);
+  const nameOf = useCallback((s: Selection) => placeName(lensView, s), [lensView]);
 
   // ---------------------------------------------------------- staffing --
-  // Every outline is coloured by how many people work there (staffing.ts).
+  // Every outline is coloured by the lens's measure: people working there (staffing.ts), or dealers (network-paint.ts).
   const [staffFilter, setStaffFilter] = useState<StaffFilter>(NO_FILTER);
-  const paint = useMemo(() => staffPaint(view, staffFilter), [view, staffFilter]);
+  const [networkFilter, setNetworkFilter] = useState<NetworkFilter>(NO_NETWORK_FILTER);
+  const [customerFilter, setCustomerFilter] = useState<CustomerFilter>(NO_CUSTOMER_FILTER);
+  const paint = useMemo(
+    () => (customers ? customerPaint(customers, customerFilter) : netLens && network ? networkPaint(view, network, networkFilter) : staffPaint(view, staffFilter)),
+    [customers, customerFilter, netLens, network, view, networkFilter, staffFilter],
+  );
   useEffect(() => {
     rendererRef.current?.setPaint(paint);
   }, [paint, status]);
+  const placeCounts = useMemo(() => (network ? countsByPlace(network) : new Map<string, { count: number; volume: number | null }>()), [network]);
 
-  // The open district's team: for the panel and for the person icons on the map.
+  // The open district's team (sales lens) or dealers (dealer lens): for the panel and for the pins on the map.
   const teamDistrictId = selection.level === "district" || selection.level === "block" ? selection.districtId : null;
   const teamBlocks = useMemo(() => (teamDistrictId ? view.blocks.filter((b) => b.districtId === teamDistrictId) : []), [view.blocks, teamDistrictId]);
-  const districtTeam = useDistrictTeam(teamDistrictId, teamBlocks, view.meta.teamVersion ?? 0);
-  const updates = useTeamUpdates(view.meta.teamVersion ?? 0);
+  const districtTeam = useDistrictTeam(netLens || custLens ? null : teamDistrictId, teamBlocks, view.meta.teamVersion ?? 0);
+  const districtLookup = useNetworkLookup(lens, network, netLens ? teamDistrictId : null, view.state.id);
+  const stateLookup = useNetworkLookup(lens, network, netLens ? view.state.id : null, view.state.id);
+  // The customer lens: the open state's customers (names, for the panel and the pins), and the India-wide NB notes.
+  const customerStateLookup = useCustomerLookup(customers, custLens ? teamDistrictId : null);
+  const customerIndiaLookup = useCustomerLookup(customers, custLens ? view.state.id : null);
+  const nbRef = useRef<HTMLDivElement>(null);
+  // The month filter: every sales figure of the lens (panel, pins, insights) for one month, or for the whole period.
+  const [monthPick, setMonthPick] = useState<MonthPick>(null);
+  const month = validMonth(network, monthPick);
+  const shownNetwork = useMemo(() => (network ? networkForMonth(network, month) : null), [network, month]);
+  const districtNetwork = useMemo(() => lookupForMonth(districtLookup, month), [districtLookup, month]);
+  const stateNetwork = useMemo(() => lookupForMonth(stateLookup, month), [stateLookup, month]);
+  // Team updates follow the West Bengal team, whichever map is on screen.
+  const updates = useTeamUpdates(manifest.meta.teamVersion ?? 0);
 
   // The pop-up card: the people of the block under the pointer, or else of the selected block. Names come from the open
   // district's team, so a card shows only once a district is open; nothing is shown on the map otherwise.
-  // A selected block gets one map pin per person, spread around its centre; another block under the pointer gets a card.
+  // A selected block gets one map pin per person, spread inside its outline; another block under the pointer gets a card.
   const selectedBlockId = selection.level === "block" ? selection.blockId : null;
   const hoverBlockId = hover?.kind === "block" && hover.id !== selectedBlockId ? hover.id : null;
   const pins = useMemo((): Pin[] => {
+    /**
+     * One pin per item. `within` has the renderer stand each pin inside the block's own outline (a ring around the label
+     * point would land in a neighbouring block wherever the outline curves in); the label point is only a placeholder.
+     */
+    const ring = (block: GlobeManifest["blocks"][number], items: PinPerson[], icon: Pin["icon"]): Pin[] => {
+      if (!block.geometry?.anchor) return [];
+      const [lng, lat] = block.geometry.anchor;
+      return items.map((item, i) => ({ kind: "person", icon, delay: i * 120, within: block.id, key: `${block.id}:${i}`, lng, lat, title: item.name, count: 1, colour: item.colour, people: [item] }));
+    };
+    if (custLens && customers) {
+      // One shop pin per customer (every row, repeats included), spread inside its district: a district, not an address.
+      if (customerStateLookup.state !== "ready" || customerStateLookup.data.scope !== "state") return [];
+      const data = customerStateLookup.data;
+      const itemsOf = (placeId: string): PinPerson[] =>
+        [...(data.places.find((p) => p.placeId === placeId)?.customers ?? [])]
+          .sort((a, b) => b.type.localeCompare(a.type) || a.firm.localeCompare(b.firm))
+          .map((c) => ({ name: c.firm, role: [c.type, c.sheetBlock].filter(Boolean).join(" · "), colour: custLens.typeColours[c.type] ?? OTHER_TYPE_COLOUR }));
+      const out: Pin[] = [];
+      const selected = selectedBlockId ? view.blocks.find((x) => x.id === selectedBlockId) : undefined;
+      if (selected) out.push(...ring(selected, itemsOf(selected.id), "shop"));
+      const hovered = hoverBlockId ? view.blocks.find((x) => x.id === hoverBlockId) : undefined;
+      if (hovered?.geometry?.anchor) {
+        const count = customers.places.find((p) => p.id === hovered.id)?.count ?? 0;
+        out.push({ kind: "card", key: hovered.id, lng: hovered.geometry.anchor[0], lat: hovered.geometry.anchor[1], title: `${hovered.name} · ${plural(count, custLens.noun)}`, count, colour: bandOf(DISTRICT_BANDS, count).colour, people: itemsOf(hovered.id) });
+      }
+      return out;
+    }
+    if (netLens && network) {
+      if (districtNetwork.state !== "ready" || districtNetwork.data.scope !== "district") return [];
+      const data = districtNetwork.data;
+      const period = shownNetwork?.meta.period ?? network.meta.period;
+      const itemsOf = (blockId: string): PinPerson[] =>
+        [...(data.places.find((p) => p.placeId === blockId)?.entities ?? [])]
+          .sort((a, b) => (b.volume ?? 0) - (a.volume ?? 0))
+          .map((e) => ({ name: e.name, role: [e.volume !== null ? `${period ?? "Sales"} ${formatVolume(e.volume)}` : "", e.employee?.name ?? ""].filter(Boolean).join(" · "), colour: netLens.pinColour }));
+      const out: Pin[] = [];
+      const selected = selectedBlockId ? lensView.blocks.find((x) => x.id === selectedBlockId) : undefined;
+      if (selected) out.push(...ring(selected, itemsOf(selected.id), "shop"));
+      const hovered = hoverBlockId ? lensView.blocks.find((x) => x.id === hoverBlockId) : undefined;
+      if (hovered?.geometry?.anchor) {
+        const count = placeCounts.get(hovered.id)?.count ?? 0;
+        out.push({ kind: "card", key: hovered.id, lng: hovered.geometry.anchor[0], lat: hovered.geometry.anchor[1], title: `${hovered.name} · ${count ? plural(count, netLens.noun) : `no ${netLens.noun.one}`}`, count, colour: countBand(count).colour, people: itemsOf(hovered.id) });
+      }
+      return out;
+    }
     if (districtTeam.state !== "ready") return [];
+    const rowsOf = (blockId: string) => districtTeam.data.blocks.find((x) => x.blockId === blockId)?.rows ?? [];
+    // Managers first (each in their title's colour), then the working team, as the panel lists them. Pins drawn first
+    // claim name-card space first, so managers' names show even in a crowded block. Managers are not in the people count.
+    const PIN_ORDER = [...MANAGER_ROLES, ...WORK_ROLES];
     const peopleOf = (blockId: string) => {
-      const rows = districtTeam.data.blocks.find((x) => x.blockId === blockId)?.rows ?? [];
+      const rows = rowsOf(blockId);
       const seen = new Set<string>();
-      return ROLE_ORDER.flatMap((role) => rows.flatMap((r) => r.people.filter((p) => p.role === role && p.name && !seen.has(p.name.toLowerCase()) && seen.add(p.name.toLowerCase())))).map((p) => ({
+      return PIN_ORDER.flatMap((role) => rows.flatMap((r) => r.people.filter((p) => p.role === role && p.name && !seen.has(p.name.toLowerCase()) && seen.add(p.name.toLowerCase())))).map((p) => ({
         name: p.name!,
         role: ROLE_NAME[p.role] ?? p.role,
         colour: ROLE_COLOUR[p.role] ?? "#64748b",
@@ -223,34 +357,15 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
     };
     const out: Pin[] = [];
     const selected = selectedBlockId ? view.blocks.find((x) => x.id === selectedBlockId) : undefined;
-    if (selected?.geometry?.anchor) {
-      const people = peopleOf(selected.id);
-      const [w, s, e, n] = selected.geometry.bbox;
-      const [lng, lat] = selected.geometry.anchor;
-      // On a ring around the label point, a fifth of the block's size out, so every pin stays inside the block.
-      const radius = Math.min(e - w, n - s) * 0.2;
-      people.forEach((person, i) => {
-        const angle = -Math.PI / 2 + (2 * Math.PI * i) / Math.max(people.length, 1);
-        const r = people.length === 1 ? 0 : radius;
-        out.push({
-          kind: "person",
-          delay: i * 120,
-          key: `${selected.id}:${i}`,
-          lng: lng + r * Math.cos(angle) / Math.cos((lat * Math.PI) / 180),
-          lat: lat + r * Math.sin(angle) * 0.8,
-          title: person.name,
-          count: 1,
-          colour: person.colour,
-          people: [person],
-        });
-      });
-    }
+    if (selected) out.push(...ring(selected, peopleOf(selected.id), "person"));
     const hovered = hoverBlockId ? view.blocks.find((x) => x.id === hoverBlockId) : undefined;
     if (hovered?.geometry?.anchor) {
-      out.push({ kind: "card", key: hovered.id, lng: hovered.geometry.anchor[0], lat: hovered.geometry.anchor[1], title: `${hovered.name} · ${hovered.staff} ${hovered.staff === 1 ? "person" : "people"}`, count: hovered.staff, colour: bandFor(hovered.staff).colour, people: peopleOf(hovered.id) });
+      const managers = new Set(rowsOf(hovered.id).flatMap((r) => r.people.filter((p) => p.name && !p.vacant && isManager(p.role)).map((p) => p.name!.toLowerCase()))).size;
+      const title = `${hovered.name} · ${hovered.staff} ${hovered.staff === 1 ? "person" : "people"}${managers ? ` + ${managers} ${managers === 1 ? "manager" : "managers"}` : ""}`;
+      out.push({ kind: "card", key: hovered.id, lng: hovered.geometry.anchor[0], lat: hovered.geometry.anchor[1], title, count: hovered.staff, colour: bandFor(hovered.staff).colour, people: peopleOf(hovered.id) });
     }
     return out;
-  }, [selectedBlockId, hoverBlockId, view.blocks, districtTeam]);
+  }, [selectedBlockId, hoverBlockId, view.blocks, lensView.blocks, districtTeam, districtNetwork, netLens, network, shownNetwork, placeCounts, custLens, customers, customerStateLookup]);
   useEffect(() => {
     rendererRef.current?.setPins(pins);
   }, [pins, status]);
@@ -262,8 +377,9 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
   }, [reducedMotion]);
 
   useEffect(() => {
-    viewRef.current = view;
+    viewRef.current = lensView;
     layerStatusRef.current = layer.status;
+    wordsRef.current = words;
     // Reveals what the current selection calls for, but only when the flight has arrived AND the renderer holds
     // validated outlines (outline-gate.ts). Called when a flight arrives and when the outlines become ready:
     // whichever finishes last triggers it.
@@ -278,7 +394,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
         renderer.showBlocks(null);
         renderer.setLabels("districts");
         setRevealed({ districts: true, blocksFor: null });
-        setAnnouncement(`Arrived at ${v.state.name}. ${v.meta.counts.districtsDrawn} district outlines shown.`);
+        setAnnouncement(`Arrived at ${v.state.name}. ${v.meta.counts.districtsDrawn} ${wordsRef.current.area} outlines shown.`);
       } else if (current.districtId) {
         renderer.showBlocks(current.districtId);
         renderer.setLabels("blocks");
@@ -286,8 +402,8 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
         const d = v.districts.find((x) => x.id === current.districtId);
         setAnnouncement(
           current.level === "block"
-            ? `Arrived at ${v.blocks.find((b) => b.id === current.blockId)?.name ?? "the block"}. Details are in the panel.`
-            : `Arrived at ${d?.name ?? "the district"}. ${d?.drawnBlockCount ?? 0} block outlines shown.`,
+            ? `Arrived at ${v.blocks.find((b) => b.id === current.blockId)?.name ?? `the ${wordsRef.current.unit}`}. Details are in the panel.`
+            : `Arrived at ${d?.name ?? `the ${wordsRef.current.area}`}. ${d?.drawnBlockCount ?? 0} ${wordsRef.current.unit} outlines shown.`,
         );
       }
     };
@@ -375,6 +491,15 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
     revealRef.current();
   }, [outlinesOverlay, status]);
 
+  // The marker on the whole globe stands on the map in view: West Bengal, or India in the customer lens.
+  const worldId = view.state.id;
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || status !== "ready") return;
+    const s = viewRef.current.state;
+    renderer.setMarker(s.centre ? { ref: { kind: "state", id: s.id }, lng: s.centre[0], lat: s.centre[1], name: s.name } : null);
+  }, [worldId, status]);
+
   // Mirror the React hover / focus into the renderer's outlines.
   useEffect(() => {
     rendererRef.current?.setFocus(focus);
@@ -438,6 +563,13 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
     },
     [blocksById, commit, districtsById, nameOf, view.state.bbox],
   );
+
+  // After a lens switch to the other map: once it is the view, fly to its whole area (West Bengal, or India).
+  useEffect(() => {
+    if (!pendingWorldFly.current || status !== "ready") return;
+    pendingWorldFly.current = false;
+    goTo({ level: "state", districtId: null, blockId: null });
+  }, [worldId, status, goTo]);
 
   const selectTarget = useCallback(
     (target: Target) => {
@@ -514,8 +646,54 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
   // The marker returns with the whole-globe view.
   const flying = phase === "flying";
 
+  /**
+   * Switch lens: between the sales team and the dealers the camera and the selection stay (a block is the same block in
+   * both); only the colours, pins and panels change. A town exists only in its network lens, so leaving that lens from a
+   * town goes to its district. The customer lens has its own map of India, so switching to or from it starts again on
+   * the other map's whole area. The choice is kept in the address (`?lens=dealers`) so a link opens the same view.
+   */
+  const switchLens = useCallback(
+    (next: LensId) => {
+      const available = next === "sales" || (next === "dealers" && network !== null) || (next === "customers" && india !== null);
+      if (next === lens || !available) return;
+      const crossing = (next === "customers") !== (lens === "customers");
+      setLens(next);
+      setHover(null);
+      try {
+        const url = new URL(window.location.href);
+        if (next === "sales") url.searchParams.delete("lens");
+        else url.searchParams.set("lens", next);
+        window.history.replaceState(null, "", url);
+      } catch {
+        /* the address is a convenience only */
+      }
+      if (crossing) {
+        // The places of one map mean nothing on the other: clear the selection, then fly once the new map is in view.
+        pendingWorldFly.current = true;
+        commit(NONE);
+        arrivedRef.current = false;
+        setFocus(null);
+        setRevealed({ districts: false, blocksFor: null });
+        const renderer = rendererRef.current;
+        renderer?.showBlocks(null);
+        renderer?.setLabels("none");
+        renderer?.setSelected(null);
+        setAnnouncement(`Showing ${lensById(next).label.toLowerCase()} on the map of ${next === "customers" ? "India" : manifest.state.name}.`);
+        return;
+      }
+      const current = selectionRef.current;
+      if (next === "sales" && current.blockId && isTown(current.blockId)) goTo({ level: "district", districtId: current.districtId, blockId: null });
+      setAnnouncement(`Showing ${lensById(next).label.toLowerCase()} on the map.`);
+    },
+    [commit, goTo, india, lens, manifest.state.name, network],
+  );
+  const showNotes = useCallback(() => {
+    nbRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+    nbRef.current?.focus({ preventScroll: true });
+  }, [reducedMotion]);
+
   // ---------------------------------------------------------- keyboard --
-  const pickables = useMemo(() => pickableRefs(view, revealed), [view, revealed]);
+  const pickables = useMemo(() => pickableRefs(lensView, revealed), [lensView, revealed]);
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
@@ -566,7 +744,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
   const level = selection.level;
   const stageLabel =
     level === "globe"
-      ? "Rotating globe. Press Enter to fly to West Bengal."
+      ? `Rotating globe. Press Enter to fly to ${view.state.name}.`
       : `Globe view of ${nameOf(selection)}. Arrow keys move between outlines, Enter selects, Escape goes back.`;
   const statusText =
     phase === "flying"
@@ -580,6 +758,27 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
         : `Arrived: ${nameOf(selection)}`;
   const describe = (ref: FeatureRef | null): string | null => {
     if (!ref) return null;
+    if (custLens && customers && ref.kind !== "state") {
+      // On the map of India a "district" outline is a state and a "block" outline is a district.
+      if (ref.kind === "district") {
+        const s = districtsById.get(ref.id);
+        const c = customers.states.find((x) => x.id === ref.id);
+        return s && c ? `${s.name} · ${plural(c.count, custLens.noun)} in ${plural(c.districts, { one: "district", many: "districts" })}` : null;
+      }
+      const d = blocksById.get(ref.id);
+      const c = customers.places.find((x) => x.id === ref.id);
+      return d ? `${d.name} · ${plural(c?.count ?? 0, custLens.noun)}` : null;
+    }
+    if (netLens && network && ref.kind !== "state") {
+      if (ref.kind === "district") {
+        const d = districtsById.get(ref.id);
+        const nd = network.districts.find((x) => x.id === ref.id);
+        return d && nd ? `${d.name} · ${plural(nd.count, netLens.noun)} · ${percent(nd.covered, nd.places)} of blocks covered` : null;
+      }
+      const b = blocksById.get(ref.id);
+      const count = placeCounts.get(ref.id)?.count ?? 0;
+      return b ? `${b.name} · ${count ? plural(count, netLens.noun) : `no ${netLens.noun.one}`}` : null;
+    }
     if (ref.kind === "district") {
       const d = districtsById.get(ref.id);
       return d ? (d.blockCount ? `${d.name} · ${d.staff} people in ${d.blockCount} blocks` : `${d.name} · not in the sheet`) : null;
@@ -600,11 +799,29 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
     </Icon>
   );
 
+  const lensInfo = lensById(lens);
+  const shownLens = custLens ?? netLens;
+  const panelLabel = shownLens ? shownLens.label : "Sales team";
+  const offered = LENSES.filter((l) => l.id === "sales" || (l.id === "dealers" && network) || (l.id === "customers" && india));
+
   return (
     <>
+      {offered.length > 1 ? (
+        <LensSwitch
+          lenses={offered}
+          active={lens}
+          onChange={switchLens}
+          badges={{
+            sales: plural(manifest.meta.sheet?.staff ?? 0, { one: "person", many: "people" }),
+            ...(network ? { dealers: network.meta.counts.total.toLocaleString("en-IN") } : {}),
+            ...(india ? { customers: india.customers.meta.counts.total.toLocaleString("en-IN") } : {}),
+          }}
+        />
+      ) : null}
       <div
         className="overflow-clip rounded-card bg-surface shadow-card"
         data-testid="globe-prototype"
+        data-lens={lensInfo.id}
         data-status={status}
         data-outlines={layer.status}
         data-level={level}
@@ -630,7 +847,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
             <div ref={hostRef} className="absolute inset-0" data-testid="globe-canvas-host" />
           </div>
           <p id="globe-help" className="sr-only">
-            Use the search box, or press Enter to fly to West Bengal. When outlines are shown, the arrow keys move between them, Enter selects one, and Escape goes back one step.
+            Use the search box, or press Enter to fly to {view.state.name}. When outlines are shown, the arrow keys move between them, Enter selects one, and Escape goes back one step.
           </p>
           <div className="sr-only" role="status" aria-live="polite" data-testid="globe-announcement">
             {announcement}
@@ -669,7 +886,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
               {/* Closed panels leave one button each, in the top corners. */}
               {!insightsOpen ? (
                 <div ref={insightsToggleRef} className="pointer-events-none absolute right-3 top-3 z-20">
-                  <PanelToggle label="Team" onClick={openInsights} icon={insightsIcon} controls="globe-insights-panel" />
+                  <PanelToggle label={shownLens ? shownLens.label : "Team"} onClick={openInsights} icon={insightsIcon} controls="globe-insights-panel" />
                 </div>
               ) : null}
 
@@ -707,7 +924,13 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
               </menu>
 
               <div className="pointer-events-none absolute bottom-[4.25rem] left-3 z-10 md:bottom-3">
-                <MapGuide blocks={view.blocks} filter={staffFilter} onFilter={setStaffFilter} level={selection.level} />
+                {custLens && customers ? (
+                  <CustomerGuide lens={custLens} manifest={customers} filter={customerFilter} onFilter={setCustomerFilter} level={selection.level} />
+                ) : netLens && network ? (
+                  <NetworkGuide lens={netLens} network={network} blocks={lensView.blocks} filter={networkFilter} onFilter={setNetworkFilter} level={selection.level} />
+                ) : (
+                  <MapGuide blocks={view.blocks} filter={staffFilter} onFilter={setStaffFilter} level={selection.level} />
+                )}
               </div>
               {hoverName || focusName ? (
                 <p className="pointer-events-none absolute bottom-3 left-1/2 z-10 max-w-[40%] -translate-x-1/2 truncate rounded-full bg-white/95 px-3 py-1.5 text-xs font-medium text-ink shadow-float md:max-w-[min(40%,16rem)]" data-testid="globe-hover">
@@ -727,7 +950,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
                     data-testid="globe-details-strip"
                   >
                     <span className="min-w-0">
-                      <span className="block text-[0.6875rem] font-semibold uppercase tracking-wide text-ink-muted">{level === "globe" ? "Sales team" : "Team"}</span>
+                      <span className="block text-[0.6875rem] font-semibold uppercase tracking-wide text-ink-muted">{shownLens ? shownLens.label : level === "globe" ? "Sales team" : "Team"}</span>
                       <span className="block truncate text-sm font-semibold text-ink">{placeLabel}</span>
                     </span>
                     <span aria-hidden="true" className="text-primary-ink">
@@ -741,7 +964,7 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
 
               {/* Left: a search box. */}
               <div id="globe-places" ref={placesPanelRef} role="search" className="pointer-events-auto absolute left-3 top-3 z-30 w-[min(17rem,calc(100%-7rem))]" data-testid="globe-places">
-                <SearchBox targets={targets} onSelect={selectTarget} disabled={status !== "ready" || flying} />
+                <SearchBox targets={targets} onSelect={selectTarget} disabled={status !== "ready" || flying} words={words} />
               </div>
 
               {/* Right: the selected place and its team. A bottom sheet on a phone. */}
@@ -749,26 +972,61 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
                 <aside
                   id="globe-insights-panel"
                   ref={insightsPanelRef}
-                  aria-label="Team"
+                  aria-label={panelLabel}
                   onKeyDown={(event) => panelEscape(event, closeInsights)}
                   className="pointer-events-auto absolute inset-x-3 bottom-3 z-30 flex max-h-[72%] flex-col rounded-2xl bg-white p-4 shadow-[0_8px_30px_-12px_rgb(23_43_77/0.35)] ring-1 ring-line md:inset-x-auto md:right-3 md:top-3 md:max-h-none md:w-[19.5rem] lg:z-20"
                   data-testid="globe-insights-panel"
                 >
                   <div className="-mt-1 mb-2 flex items-center justify-between gap-2">
-                    <p className="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-muted">Sales team</p>
-                    <CollapseButton label="Hide team" onClick={closeInsights} className="-mr-1" />
+                    <p className="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-muted">{panelLabel}</p>
+                    <CollapseButton label={shownLens ? `Hide ${shownLens.noun.many}` : "Hide team"} onClick={closeInsights} className="-mr-1" />
                   </div>
-                  <GlobeDetails
-                    key={`${level}:${selection.blockId ?? selection.districtId ?? ""}`}
-                    overlay={view}
-                    level={level}
-                    district={district}
-                    block={block}
-                    disabled={status !== "ready" || flying}
-                    districtTeam={districtTeam}
-                    onSelectBlock={(id) => goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id })}
-                    onSelectDistrict={(id) => goTo({ level: "district", districtId: id, blockId: null })}
-                  />
+                  {custLens && customers ? (
+                    <CustomerDetails
+                      key={`${lens}:${level}:${selection.blockId ?? selection.districtId ?? ""}`}
+                      lens={custLens}
+                      manifest={customers}
+                      view={view}
+                      level={level}
+                      district={district}
+                      block={block}
+                      lookup={customerStateLookup}
+                      disabled={status !== "ready" || flying}
+                      onSelectBlock={(id) => goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id })}
+                      onSelectDistrict={(id) => goTo({ level: "district", districtId: id, blockId: null })}
+                      onShowNotes={showNotes}
+                    />
+                  ) : netLens && network && shownNetwork ? (
+                    <>
+                    <MonthFilter network={network} month={month} onMonth={setMonthPick} className="mb-3 border-b border-line pb-2.5" />
+                    <NetworkDetails
+                      key={`${lens}:${level}:${selection.blockId ?? selection.districtId ?? ""}`}
+                      lens={netLens}
+                      network={shownNetwork}
+                      view={lensView}
+                      level={level}
+                      district={district}
+                      block={block}
+                      lookup={districtNetwork}
+                      disabled={status !== "ready" || flying}
+                      onSelectBlock={(id) => goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id })}
+                      onSelectDistrict={(id) => goTo({ level: "district", districtId: id, blockId: null })}
+                      onSwitchLens={switchLens}
+                    />
+                    </>
+                  ) : (
+                    <GlobeDetails
+                      key={`${level}:${selection.blockId ?? selection.districtId ?? ""}`}
+                      overlay={view}
+                      level={level}
+                      district={district}
+                      block={block}
+                      disabled={status !== "ready" || flying}
+                      districtTeam={districtTeam}
+                      onSelectBlock={(id) => goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id })}
+                      onSelectDistrict={(id) => goTo({ level: "district", districtId: id, blockId: null })}
+                    />
+                  )}
                 </aside>
               ) : null}
             </>
@@ -805,34 +1063,73 @@ function GlobeStage({ manifest, layer, onRetryLayer, aiEnabled }: StageProps) {
           onRetry={onRetryLayer}
           drawn={{ districts: view.meta.counts.districtsDrawn, blocks: view.meta.counts.blocksDrawn }}
           attribution={`${ATTRIBUTION_EARTH} Outlines: ${view.meta.attribution}, ODbL (not official boundaries).`}
+          words={words}
         />
         <DataSources sources={updates.latest?.sources ?? null} />
       </div>
-      <TeamChat aiEnabled={aiEnabled} />
-      <TeamInsights
-        manifest={view}
-        disabled={status !== "ready" || flying}
-        onSelectDistrict={(id) => {
-          stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
-          goTo({ level: "district", districtId: id, blockId: null });
-        }}
-        onSelectBlock={(id) => {
-          stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
-          goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
-        }}
-      />
-      <StaffFilterPanel
-        blocks={view.blocks}
-        districts={view.districts}
-        filter={staffFilter}
-        onFilter={setStaffFilter}
-        disabled={status !== "ready" || flying}
-        onSelectBlock={(id) => {
-          stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
-          goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
-        }}
-      />
-      <TeamManager teamVersion={view.meta.teamVersion ?? 0} blocks={view.blocks} districts={view.districts} />
+      {custLens && customers ? (
+        <CustomerInsights
+          ref={nbRef}
+          lens={custLens}
+          manifest={customers}
+          view={view}
+          indiaLookup={customerIndiaLookup}
+          disabled={status !== "ready" || flying}
+          onSelectDistrict={(id) => {
+            stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+            goTo({ level: "district", districtId: id, blockId: null });
+          }}
+          onSelectBlock={(id) => {
+            stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+            goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
+          }}
+        />
+      ) : netLens && network && shownNetwork ? (
+        <NetworkInsights
+          lens={netLens}
+          network={shownNetwork}
+          monthFilter={<MonthFilter network={network} month={month} onMonth={setMonthPick} />}
+          view={lensView}
+          stateLookup={stateNetwork}
+          disabled={status !== "ready" || flying}
+          onSelectDistrict={(id) => {
+            stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+            goTo({ level: "district", districtId: id, blockId: null });
+          }}
+          onSelectBlock={(id) => {
+            stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+            goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
+          }}
+        />
+      ) : (
+        <>
+          <TeamChat aiEnabled={aiEnabled} />
+          <TeamInsights
+            manifest={view}
+            disabled={status !== "ready" || flying}
+            onSelectDistrict={(id) => {
+              stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+              goTo({ level: "district", districtId: id, blockId: null });
+            }}
+            onSelectBlock={(id) => {
+              stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+              goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
+            }}
+          />
+          <StaffFilterPanel
+            blocks={view.blocks}
+            districts={view.districts}
+            filter={staffFilter}
+            onFilter={setStaffFilter}
+            disabled={status !== "ready" || flying}
+            onSelectBlock={(id) => {
+              stageRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+              goTo({ level: "block", districtId: blocksById.get(id)?.districtId ?? null, blockId: id });
+            }}
+          />
+          <TeamManager teamVersion={view.meta.teamVersion ?? 0} blocks={view.blocks} districts={view.districts} />
+        </>
+      )}
       {updates.popup ? (
         <TeamUpdatePopup
           update={updates.popup}
@@ -863,7 +1160,22 @@ const CODE_REASON: Record<string, string> = {
  * if the textures fail, the globe shows its own error and retry, and the outline status is unaffected. Without
  * WebGL there is nothing to draw on, so the list-only view is shown and the outline file is not requested.
  */
-export default function GlobeExperience({ manifest, aiEnabled = false }: { manifest: GlobeManifest; aiEnabled?: boolean }) {
+export default function GlobeExperience({
+  manifest,
+  aiEnabled = false,
+  network = null,
+  india = null,
+  customers = null,
+  initialLens = "sales",
+}: {
+  manifest: GlobeManifest;
+  aiEnabled?: boolean;
+  network?: NetworkManifest | null;
+  /** The customer lens's map of India and its counts (both null when not built: the lens is not offered). */
+  india?: GlobeManifest | null;
+  customers?: CustomerManifest | null;
+  initialLens?: LensId;
+}) {
   const [webgl] = useState(() => webglAvailable());
   const [attempt, setAttempt] = useState(0);
   // The outline file is fetched once (per retry); the outlines never change when the team does. Each new manifest (a
@@ -897,6 +1209,42 @@ export default function GlobeExperience({ manifest, aiEnabled = false }: { manif
     setAttempt((n) => n + 1);
   }, []);
 
+  // The India outline file (customer lens): fetched only once that lens is first opened, then checked the same way.
+  const [indiaWanted, setIndiaWanted] = useState(false);
+  const [indiaAttempt, setIndiaAttempt] = useState(0);
+  const [indiaFile, setIndiaFile] = useState<{ status: "loading" } | { status: "ready"; data: unknown } | { status: "unavailable"; reason: string }>({ status: "loading" });
+  const hasIndia = india !== null && customers !== null;
+  useEffect(() => {
+    if (!webgl || !indiaWanted || !hasIndia) return;
+    const controller = new AbortController();
+    fetchIndiaLayer(controller.signal)
+      .then((data) => {
+        if (!controller.signal.aborted) setIndiaFile({ status: "ready", data });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        const known = error instanceof LayerRequestError && error.code ? CODE_REASON[error.code] : undefined;
+        const detail = error instanceof Error ? error.message : "unknown error";
+        setIndiaFile({ status: "unavailable", reason: known ?? `The outline data could not be loaded from /geo/india-boundaries.json (${detail}).` });
+      });
+    return () => controller.abort();
+  }, [indiaAttempt, indiaWanted, hasIndia, webgl]);
+  const indiaLayer = useMemo((): LayerState => {
+    if (indiaFile.status !== "ready") return indiaFile;
+    if (!india) return { status: "unavailable", reason: "The map of India has not been built." };
+    const outcome = mergeLayer(india, indiaFile.data, INDIA_LAYER);
+    return outcome.ok ? { status: "ready", outcome } : { status: "unavailable", reason: outcome.reason };
+  }, [india, indiaFile]);
+  const wantIndia = useCallback(() => setIndiaWanted(true), []);
+  const retryIndia = useCallback(() => {
+    setIndiaFile({ status: "loading" });
+    setIndiaAttempt((n) => n + 1);
+  }, []);
+  const indiaWorld = useMemo(
+    () => (india && customers ? { manifest: india, layer: indiaLayer, onRetryLayer: retryIndia, customers } : null),
+    [india, customers, indiaLayer, retryIndia],
+  );
+
   if (!webgl) return <GlobeFallback overlay={manifest} reason="WebGL is not available in this browser, so the 3D globe cannot run." />;
-  return <GlobeStage manifest={manifest} layer={layer} onRetryLayer={retry} aiEnabled={aiEnabled} />;
+  return <GlobeStage manifest={manifest} layer={layer} onRetryLayer={retry} aiEnabled={aiEnabled} network={network} india={indiaWorld} onWantIndia={wantIndia} initialLens={initialLens} />;
 }

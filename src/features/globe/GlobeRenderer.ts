@@ -61,7 +61,7 @@ import {
   type Pose,
 } from "./geo-math";
 import { CLOUD_FRAGMENT, CLOUD_VERTEX, EARTH_FRAGMENT, EARTH_VERTEX, GLOW_FRAGMENT, GLOW_VERTEX } from "./shaders";
-import { decodeGeometry, inBox, pointInPolygons, type Polygon } from "./shapes";
+import { decodeGeometry, inBox, type LngLat, pointInPolygons, type Polygon, spreadInside } from "./shapes";
 import { BLOCK_STYLE, DISTRICT_STYLE, HOVER_COLOUR, SELECTED_COLOUR, type StateStyle } from "./styles";
 import type { BBox, GlobeOverlay, OverlayBlock, OverlayDistrict, Phase, UnitState } from "./types";
 
@@ -108,6 +108,12 @@ const R_DISTRICT_EDGE = 1.0008;
 const R_BLOCK_FILL = 1.0008;
 const R_BLOCK_EDGE = 1.0008;
 const R_HIGHLIGHT = 1.0008;
+/**
+ * Where map pins and place names are pinned: on the outlines' own surface. Zoomed in, the camera is only ~0.012 above
+ * the globe, so anything raised even 0.004 is drawn ~40% further from the screen centre than the outline under it,
+ * which threw pins over the border into the next block.
+ */
+const R_ON_MAP = R_BLOCK_FILL;
 
 const REVEAL_SECONDS = 1.4;
 const HIDE_SECONDS = 0.45;
@@ -168,6 +174,22 @@ interface LabelItem {
   radius: number;
   /** Measured size on screen (px), read once the label is laid out. */
   size: [number, number] | null;
+  /** A thinned copy of the area's outline (lng, lat), used to find the state's edge when a name moves outside it. */
+  outline: Array<readonly [number, number]> | null;
+}
+
+/** At most this many outline points per area are projected when a district name has to be called out. */
+const CALLOUT_OUTLINE_POINTS = 48;
+
+/** Every n-th point of the outer rings, keeping about `target` points in all. */
+function thinOutline(polygons: readonly Polygon[], target: number): Array<readonly [number, number]> {
+  const total = polygons.reduce((sum, polygon) => sum + polygon.outer.length, 0);
+  const every = Math.max(1, Math.ceil(total / target));
+  const points: Array<readonly [number, number]> = [];
+  for (const polygon of polygons) {
+    for (let i = 0; i < polygon.outer.length; i += every) points.push([polygon.outer[i][0], polygon.outer[i][1]]);
+  }
+  return points;
 }
 
 /** One person on a pop-up card. */
@@ -183,8 +205,15 @@ export interface PinPerson {
 export interface Pin {
   /** "card": a list of names under a place (hover). "person": one map pin for one person (a selected block). */
   kind?: "card" | "person";
+  /** The glyph on a "person" pin: a person (sales team, the default) or a shop (a dealer, retailer, ...). */
+  icon?: "person" | "shop";
   /** Pop-in delay in milliseconds, so a block's pins drop one after another. */
   delay?: number;
+  /**
+   * A "person" pin's block id. The renderer then stands the pin inside that block's outline (spread with the block's
+   * other pins), and `lng` / `lat` are only used until the outline is drawn.
+   */
+  within?: string;
   key: string;
   lng: number;
   lat: number;
@@ -226,6 +255,10 @@ export class GlobeRenderer {
   private readonly view: PerspectiveCamera;
   private readonly earth = new Group();
   private readonly labelLayer: HTMLDivElement;
+  /** Thin lines from a district to its name when the name sits outside the state. */
+  private readonly leaderHalo: SVGPathElement;
+  private readonly leaderLine: SVGPathElement;
+  private readonly leaderDots: SVGPathElement;
   private readonly textures: Texture[] = [];
   private readonly disposables: Array<{ dispose(): void }> = [];
   private readonly layers: Record<LayerName, Layer>;
@@ -240,7 +273,10 @@ export class GlobeRenderer {
   private readonly intersection: IntersectionObserver;
   private readonly labels: LabelItem[] = [];
   private readonly pinLayer: HTMLDivElement;
-  private pins: Array<{ pin: Pin; element: HTMLElement }> = [];
+  /** `card`: a person pin's name card, hidden while it would overlap an earlier pin's card. */
+  private pins: Array<{ pin: Pin; element: HTMLElement; lng: number; lat: number; placed: boolean; card?: HTMLElement }> = [];
+  /** Pin spots inside a block's outline, by `${blockId}:${count}`; hovering elsewhere re-sets the pins, not the spots. */
+  private readonly pinSpots = new Map<string, LngLat[]>();
 
   /** The validated, joined outlines. Null until the outline file has loaded and passed validation. */
   private overlay: GlobeOverlay | null = null;
@@ -299,6 +335,18 @@ export class GlobeRenderer {
     this.labelLayer = document.createElement("div");
     this.labelLayer.className = "pointer-events-none absolute inset-0 overflow-hidden";
     this.labelLayer.setAttribute("aria-hidden", "true");
+    // Parsed as HTML so the SVG elements get their namespace without the namespace URL appearing in the source.
+    const leaders = document.createElement("div");
+    leaders.className = "absolute inset-0";
+    leaders.dataset.testid = "globe-label-leaders";
+    leaders.innerHTML =
+      '<svg class="h-full w-full overflow-visible">' +
+      '<path fill="none" stroke="rgba(255,255,255,0.85)" stroke-width="3" stroke-linecap="round"></path>' +
+      '<path fill="none" stroke="rgba(15,23,42,0.85)" stroke-width="1.1" stroke-linecap="round"></path>' +
+      '<path fill="rgba(15,23,42,0.9)" stroke="#fff" stroke-width="1.2"></path>' +
+      "</svg>";
+    [this.leaderHalo, this.leaderLine, this.leaderDots] = Array.from(leaders.querySelectorAll("path"));
+    this.labelLayer.appendChild(leaders);
     host.appendChild(this.labelLayer);
     this.pinLayer = document.createElement("div");
     this.pinLayer.className = "pointer-events-none absolute inset-0 overflow-hidden";
@@ -701,6 +749,7 @@ export class GlobeRenderer {
       feature.highlightGeometry?.dispose();
     }
     this.featureById.clear();
+    this.pinSpots.clear();
     this.blocksDistrictId = null;
     this.overlay = overlay;
     this.updateLabels();
@@ -809,11 +858,15 @@ export class GlobeRenderer {
         label.append(name, role);
         const marker = document.createElement("span");
         marker.className = "block leading-none";
-        marker.innerHTML = `<svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true"><path d="M12 31s10-11.2 10-19A10 10 0 0 0 2 12c0 7.8 10 19 10 19z" fill="${person.colour}" stroke="#fff" stroke-width="2"/><circle cx="12" cy="9" r="3" fill="#fff"/><path d="M6.5 17c.8-2.6 2.9-3.9 5.5-3.9s4.7 1.3 5.5 3.9z" fill="#fff"/></svg>`;
+        const glyph =
+          pin.icon === "shop"
+            ? `<path d="M6.6 10h10.8l-1-3.4H7.6z" fill="#fff"/><path d="M7.6 10.8h8.8v5.6H7.6z" fill="#fff"/><path d="M10.6 12.8h2.8v3.6h-2.8z" fill="${person.colour}"/>`
+            : `<circle cx="12" cy="9" r="3" fill="#fff"/><path d="M6.5 17c.8-2.6 2.9-3.9 5.5-3.9s4.7 1.3 5.5 3.9z" fill="#fff"/>`;
+        marker.innerHTML = `<svg viewBox="0 0 24 32" width="24" height="32" aria-hidden="true"><path d="M12 31s10-11.2 10-19A10 10 0 0 0 2 12c0 7.8 10 19 10 19z" fill="${person.colour}" stroke="#fff" stroke-width="2"/>${glyph}</svg>`;
         inner.append(label, marker);
         element.append(inner);
         this.pinLayer.appendChild(element);
-        this.pins.push({ pin, element });
+        this.pins.push({ pin, element, lng: pin.lng, lat: pin.lat, placed: pin.within === undefined, card: label });
         continue;
       }
       // A small card that pops up under the place: each person's name, with a dot in their role's colour. It never takes
@@ -850,17 +903,53 @@ export class GlobeRenderer {
       }
       element.append(list);
       this.pinLayer.appendChild(element);
-      this.pins.push({ pin, element });
+      this.pins.push({ pin, element, lng: pin.lng, lat: pin.lat, placed: true });
     }
+    this.placePins();
     this.dirty = true;
+  }
+
+  /**
+   * Stands each block's person pins inside that block's own outline, so no pin lands in a neighbouring block. A block
+   * whose outline is not drawn yet keeps its pins' given points and is tried again on the next frame.
+   */
+  private placePins(): void {
+    const groups = new Map<string, Array<(typeof this.pins)[number]>>();
+    for (const entry of this.pins) {
+      if (entry.placed || entry.pin.within === undefined) continue;
+      const group = groups.get(entry.pin.within) ?? [];
+      group.push(entry);
+      groups.set(entry.pin.within, group);
+    }
+    for (const [blockId, group] of groups) {
+      const feature = this.featureById.get(`block:${blockId}`);
+      if (!feature) continue;
+      const key = `${blockId}:${group.length}`;
+      let spots = this.pinSpots.get(key);
+      if (!spots) {
+        spots = spreadInside(feature.polygons, feature.bbox, group.length, feature.anchor);
+        this.pinSpots.set(key, spots);
+      }
+      group.forEach((entry, i) => {
+        [entry.lng, entry.lat] = spots[i];
+        entry.placed = true;
+      });
+    }
   }
 
   private updatePinPositions(): void {
     if (this.pins.length === 0) return;
+    if (this.pins.some((entry) => !entry.placed)) this.placePins();
     this.earth.getWorldQuaternion(this.tmpQuat);
     const camera = this.view.position;
-    for (const { pin, element } of this.pins) {
-      const [x, y, z] = lngLatToVector(pin.lng, pin.lat, 1.004);
+    type Box = [number, number, number, number];
+    const hit = (a: Box, b: Box) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+    // Pass 1: every pin on its point. A person pin's marker (24 x 32) always shows, so every marker is taken space
+    // before any name card is placed: a card never lands under a pin, whichever was drawn first.
+    const taken: Box[] = [];
+    const cards: Array<{ card: HTMLElement; sx: number; sy: number; marker: Box }> = [];
+    for (const { pin, element, lng, lat, card } of this.pins) {
+      const [x, y, z] = lngLatToVector(lng, lat, R_ON_MAP);
       this.tmp.set(x, y, z).applyQuaternion(this.tmpQuat);
       const facing = this.tmp.clone().normalize().dot(camera.clone().sub(this.tmp).normalize());
       this.tmp.project(this.view);
@@ -872,6 +961,32 @@ export class GlobeRenderer {
         pin.kind === "person" ? `translate(${sx.toFixed(1)}px, ${sy.toFixed(1)}px) translate(-50%, -100%)` : `translate(${sx.toFixed(1)}px, ${(sy + 12).toFixed(1)}px) translate(-50%, 0)`;
       element.style.opacity = visible ? "1" : "0";
       element.style.visibility = visible ? "visible" : "hidden";
+      if (card && visible) {
+        const marker: Box = [sx - 12, sy - 32, sx + 12, sy];
+        taken.push(marker);
+        cards.push({ card, sx, sy, marker });
+      }
+    }
+    // Pass 2: each name card (in pin order: managers first) above its marker, or else below, right or left of it: the
+    // first spot inside the view that touches no marker and no card already placed. Only with no room anywhere is it
+    // hidden (the panel still lists everyone).
+    for (const { card, sx, sy, marker } of cards) {
+      const w = card.offsetWidth;
+      const h = card.offsetHeight;
+      const half = w / 2 + 4;
+      // [dx, dy] moves the card from its place above the marker; the box is where it then sits on screen.
+      const spots: Array<{ dx: number; dy: number; box: Box }> = [
+        { dx: 0, dy: 0, box: [sx - half, sy - 32 - h - 4, sx + half, sy - 32] },
+        { dx: 0, dy: h + 32 + 6, box: [sx - half, sy + 2, sx + half, sy + h + 6] },
+        { dx: w / 2 + 16, dy: h / 2 + 16, box: [sx + 12, sy - 16 - h / 2 - 2, sx + w + 20, sy - 16 + h / 2 + 2] },
+        { dx: -(w / 2 + 16), dy: h / 2 + 16, box: [sx - w - 20, sy - 16 - h / 2 - 2, sx - 12, sy - 16 + h / 2 + 2] },
+      ];
+      const inView = (b: Box) => b[0] >= 0 && b[1] >= 0 && b[2] <= this.width && b[3] <= this.height;
+      // Its own marker is in `taken` too; a spot only ever borders it, and touching edges do not count as a hit.
+      const spot = spots.find((sp) => inView(sp.box) && !taken.some((t) => t !== marker && hit(sp.box, t)));
+      card.style.visibility = spot ? "" : "hidden";
+      card.style.transform = spot && (spot.dx || spot.dy) ? `translate(${spot.dx.toFixed(1)}px, ${spot.dy.toFixed(1)}px)` : "";
+      if (spot) taken.push(spot.box);
     }
   }
 
@@ -898,7 +1013,7 @@ export class GlobeRenderer {
         element.style.textShadow = LABEL_HALO;
         element.textContent = feature.name;
         this.labelLayer.appendChild(element);
-        this.labels.push({ element, feature, radius: Math.hypot(feature.bbox[2] - feature.bbox[0], feature.bbox[3] - feature.bbox[1]), size: null });
+        this.labels.push({ element, feature, radius: Math.hypot(feature.bbox[2] - feature.bbox[0], feature.bbox[3] - feature.bbox[1]), size: null, outline: null });
       }
       // Larger areas claim label space first.
       this.labels.sort((a, b) => b.radius - a.radius);
@@ -1091,7 +1206,9 @@ export class GlobeRenderer {
     this.view.updateMatrixWorld(true);
     // The cloud shell drifts a little only while the globe is idle; a held view stays perfectly still.
     if (this.camera.phase === "idle" && !this.reducedMotionNow()) this.clouds.rotation.y += dt * 0.0035;
-    this.cloudMaterial.uniforms.uOpacity.value = 0.5 * (1 - smootherstep((2.4 - pose.dist) / 1.0));
+    // Clouds clear as the camera comes down, and while outlines are shown at all: a wide view (all India) is far enough
+    // out that they would otherwise sit over the map.
+    this.cloudMaterial.uniforms.uOpacity.value = 0.5 * (1 - smootherstep((2.4 - pose.dist) / 1.0)) * (1 - this.layers.districts.progress);
     this.clouds.visible = this.cloudMaterial.uniforms.uOpacity.value > 0.01;
     this.glowMaterial.uniforms.uFade.value = smootherstep((pose.dist - 1.17) / 0.2);
     this.clock += dt;
@@ -1192,21 +1309,47 @@ export class GlobeRenderer {
   private updateLabelPositions(): void {
     this.updateMarkerLabel();
     this.updatePinPositions();
-    if (this.labels.length === 0) return;
-    const layer = this.labelMode === "districts" ? this.layers.districts : this.layers.blocks;
+    let leaders = "";
+    let dots = "";
+    if (this.labels.length > 0) [leaders, dots] = this.placeLabels();
+    this.leaderHalo.setAttribute("d", leaders);
+    this.leaderLine.setAttribute("d", leaders);
+    this.leaderDots.setAttribute("d", dots);
+  }
+
+  /** Screen position of a point on the map, and how squarely it faces the camera (1 = straight on, below 0 = far side). */
+  private projectToScreen(lng: number, lat: number): [number, number, number] {
+    const [x, y, z] = lngLatToVector(lng, lat, R_ON_MAP);
+    this.tmp.set(x, y, z).applyQuaternion(this.tmpQuat);
+    // Facing the camera: the surface normal against the direction to the camera.
+    const facing = this.tmp.clone().normalize().dot(this.view.position.clone().sub(this.tmp).normalize());
+    this.tmp.project(this.view);
+    return [(this.tmp.x * 0.5 + 0.5) * this.width, (-this.tmp.y * 0.5 + 0.5) * this.height, facing];
+  }
+
+  /** Lays out the names of the layer in view. Returns the leader lines and their end dots, as SVG path data. */
+  private placeLabels(): [string, string] {
+    const districts = this.labelMode === "districts";
+    const layer = districts ? this.layers.districts : this.layers.blocks;
     const placed: Array<[number, number, number, number]> = [];
+    // Without boxes, names need clear space around them to read as separate names.
+    const [gapX, gapY] = districts ? [14, 6] : [8, 3];
+    const clear = (cx: number, cy: number, width: number, height: number) =>
+      placed.every(([px, py, pw, ph]) => Math.abs(px - cx) >= (pw + width) / 2 + gapX || Math.abs(py - cy) >= (ph + height) / 2 + gapY);
+    const show = (label: LabelItem, x: number, y: number, visible: boolean) => {
+      label.element.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translate(-50%, -50%)`;
+      label.element.style.opacity = visible ? "1" : "0";
+      // A block faded by the filter keeps its name, in a quieter grey.
+      label.element.style.color = label.feature.muted ? "rgba(255, 255, 255, 0.82)" : "";
+      label.element.style.textShadow = label.feature.muted ? LABEL_MUTED_SHADOW : LABEL_HALO;
+      label.element.style.fontWeight = label.feature.muted ? "500" : "";
+    };
+    const crowded: Array<{ label: LabelItem; sx: number; sy: number; width: number; height: number }> = [];
     this.earth.getWorldQuaternion(this.tmpQuat);
-    const camera = this.view.position;
     for (const label of this.labels) {
       const anchor = label.feature.anchor;
       if (!anchor) continue;
-      const [x, y, z] = lngLatToVector(anchor[0], anchor[1], 1.004);
-      this.tmp.set(x, y, z).applyQuaternion(this.tmpQuat);
-      // Facing the camera: the surface normal against the direction to the camera.
-      const facing = this.tmp.clone().normalize().dot(camera.clone().sub(this.tmp).normalize());
-      this.tmp.project(this.view);
-      const sx = (this.tmp.x * 0.5 + 0.5) * this.width;
-      const sy = (-this.tmp.y * 0.5 + 0.5) * this.height;
+      const [sx, sy, facing] = this.projectToScreen(anchor[0], anchor[1]);
       const inside = sx > 8 && sx < this.width - 8 && sy > 8 && sy < this.height - 8;
       let visible = facing > 0.3 && inside && layer.progress > 0.55;
       let labelY = sy;
@@ -1214,30 +1357,92 @@ export class GlobeRenderer {
       if (visible) {
         if (!label.size || label.size[0] === 0) label.size = [label.element.offsetWidth, label.element.offsetHeight];
         const [width, height] = label.size[0] ? label.size : [label.feature.name.length * 6.4 + 16, 18];
-        // Without boxes, names need clear space around them to read as separate names.
-        const [gapX, gapY] = this.labelMode === "districts" ? [14, 6] : [8, 3];
-        const clear = (cx: number, cy: number) => placed.every(([px, py, pw, ph]) => Math.abs(px - cx) >= (pw + width) / 2 + gapX || Math.abs(py - cy) >= (ph + height) / 2 + gapY);
-        if (this.labelMode === "districts") {
+        if (districts) {
           // District names stay on their district: a name that would overlap a larger district's name moves a little
-          // (up, down or sideways) at most, otherwise it waits until the view is closer (or the district is hovered).
+          // (up, down or sideways) at most; one that still has no room is called out beside the state (below).
           const nudge = width / 3;
-          const offset = ([[0, 0], [0, -9], [0, 9], [-nudge, 0], [nudge, 0], [-nudge, -9], [nudge, 9]] as const).find(([dx, dy]) => clear(sx + dx, sy + dy));
-          if (offset === undefined) visible = false;
-          else [labelX, labelY] = [sx + offset[0], sy + offset[1]];
+          const offset = ([[0, 0], [0, -9], [0, 9], [-nudge, 0], [nudge, 0], [-nudge, -9], [nudge, 9]] as const).find(([dx, dy]) => clear(sx + dx, sy + dy, width, height));
+          if (offset === undefined) {
+            visible = false;
+            crowded.push({ label, sx, sy, width, height });
+          } else [labelX, labelY] = [sx + offset[0], sy + offset[1]];
         } else {
           // Every block name is always shown: one that would overlap is nudged to the nearest free line.
-          const offset = [0, 17, -17, 34, -34, 51, -51].find((dy) => clear(sx, sy + dy)) ?? 0;
+          const offset = [0, 17, -17, 34, -34, 51, -51].find((dy) => clear(sx, sy + dy, width, height)) ?? 0;
           labelY = sy + offset;
         }
         if (visible) placed.push([labelX, labelY, width, height]);
       }
-      label.element.style.transform = `translate(${labelX.toFixed(1)}px, ${labelY.toFixed(1)}px) translate(-50%, -50%)`;
-      // A block faded by the filter keeps its name, in a quieter grey.
-      label.element.style.opacity = visible ? "1" : "0";
-      label.element.style.color = label.feature.muted ? "rgba(255, 255, 255, 0.82)" : "";
-      label.element.style.textShadow = label.feature.muted ? LABEL_MUTED_SHADOW : LABEL_HALO;
-      label.element.style.fontWeight = label.feature.muted ? "500" : "";
+      show(label, labelX, labelY, visible);
     }
+    return crowded.length > 0 ? this.calloutLabels(crowded, placed, clear, show) : ["", ""];
+  }
+
+  /**
+   * Every district name is shown: one with no room on its district is set just outside the state's outline, level with
+   * its district where it can be, on the nearer side, joined to the district by a thin line ending in a dot.
+   */
+  private calloutLabels(
+    crowded: Array<{ label: LabelItem; sx: number; sy: number; width: number; height: number }>,
+    placed: Array<[number, number, number, number]>,
+    clear: (cx: number, cy: number, width: number, height: number) => boolean,
+    show: (label: LabelItem, x: number, y: number, visible: boolean) => void,
+  ): [string, string] {
+    // The state's edge on screen, from a thinned copy of every district's outline.
+    const edge: Array<[number, number]> = [];
+    for (const label of this.labels) {
+      label.outline ??= thinOutline(label.feature.polygons, CALLOUT_OUTLINE_POINTS);
+      for (const [lng, lat] of label.outline) {
+        const [x, y, facing] = this.projectToScreen(lng, lat);
+        if (facing > 0) edge.push([x, y]);
+      }
+    }
+    if (edge.length === 0) return ["", ""];
+    const extentAt = (y: number, half: number): [number, number] => {
+      let min = Infinity;
+      let max = -Infinity;
+      for (const [px, py] of edge) {
+        if (Math.abs(py - y) > half) continue;
+        if (px < min) min = px;
+        if (px > max) max = px;
+      }
+      if (min !== Infinity) return [min, max];
+      for (const [px] of edge) {
+        if (px < min) min = px;
+        if (px > max) max = px;
+      }
+      return [min, max];
+    };
+    const margin = 14;
+    let leaders = "";
+    let dots = "";
+    // Top to bottom, so names down each side keep their districts' order.
+    for (const { label, sx, sy, width, height } of [...crowded].sort((a, b) => a.sy - b.sy)) {
+      const [rowMin, rowMax] = extentAt(sy, height);
+      const nearer = sx - rowMin <= rowMax - sx ? -1 : 1;
+      const step = height + 6;
+      let spot: [number, number, number] | null = null;
+      search: for (const side of [nearer, -nearer]) {
+        for (const k of [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6]) {
+          const y = sy + k * step;
+          const [min, max] = extentAt(y, height / 2 + 8);
+          const x = side < 0 ? min - margin - width / 2 : max + margin + width / 2;
+          const onScreen = x - width / 2 > 4 && x + width / 2 < this.width - 4 && y - height / 2 > 4 && y + height / 2 < this.height - 4;
+          if (onScreen && clear(x, y, width, height)) {
+            spot = [x, y, side];
+            break search;
+          }
+        }
+      }
+      if (!spot) continue;
+      const [x, y, side] = spot;
+      placed.push([x, y, width, height]);
+      show(label, x, y, true);
+      const endX = x - side * (width / 2 + 4);
+      leaders += `M${sx.toFixed(1)} ${sy.toFixed(1)}L${endX.toFixed(1)} ${y.toFixed(1)}`;
+      dots += `M${(sx - 2.2).toFixed(1)} ${sy.toFixed(1)}a2.2 2.2 0 1 0 4.4 0a2.2 2.2 0 1 0 -4.4 0`;
+    }
+    return [leaders, dots];
   }
 
   // -------------------------------------------------------------- teardown --

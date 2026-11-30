@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -19,8 +19,10 @@ const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const skip = existsSync(path.join(ROOT, ".next", "BUILD_ID")) ? false : "run `npm run build` first";
 
 const SENSITIVE_PAGES = ["/", "/workspace", "/globe"];
-/** Present with the dataset (200) or without it (404 "not built"): the headers must not depend on which. */
-const SENSITIVE_ROUTES = ["/geo/boundaries.json", "/geo/globe-boundaries.json"];
+/** Present with the dataset (200) or without it (404 "not built"): the headers must not depend on which. The Workspace and
+ * the Globe both draw this one outline file; the Workspace's older /geo/boundaries.json route was removed (tested below). */
+const SENSITIVE_ROUTES = ["/geo/globe-boundaries.json"];
+const REMOVED_ROUTE = "/geo/boundaries.json";
 
 describe("response headers on the production server", { skip }, () => {
   let server: Server;
@@ -65,18 +67,21 @@ describe("response headers on the production server", { skip }, () => {
     });
   }
 
-  it("/geo/boundaries.json: the route's own Cache-Control, the next.config.ts rule and the real response agree", async () => {
-    // Whichever answer the route gives (the layer, or the 404 when it is not built), the three must be one value. The
-    // route-level value is read from its source, since the route itself reads the generated data when imported.
-    const source = readFileSync(path.join(ROOT, "src", "app", "geo", "boundaries.json", "route.ts"), "utf8");
-    const routeValue = source.match(/^const CACHE_CONTROL\s*=\s*"([^"]*)"/m)?.[1];
+  it("/geo/boundaries.json, the Workspace's older outline route, is gone: a 404 with no outline data, still private, no-store", async () => {
+    assert.equal(existsSync(path.join(ROOT, "src", "app", "geo", "boundaries.json")), false, "the route's source was removed");
     const rule = ((await nextConfig.headers?.()) ?? []).find((r) => r.source === "/geo/:path*")?.headers.find((h) => h.key === "Cache-Control")?.value;
-    const response = await fetch(url("/geo/boundaries.json"));
-    await response.arrayBuffer();
-    assert.ok(response.status === 200 || response.status === 404, `answered ${response.status}`);
-    assert.equal(routeValue, "private, no-store", "the route declares the policy");
-    assert.equal(rule, routeValue, "the config rule equals the route's");
-    assert.equal(response.headers.get("cache-control"), routeValue, `the ${response.status} response equals the route's`);
+    assert.equal(rule, "private, no-store", "the /geo/* rule still marks anything under /geo private");
+    const response = await fetch(url(REMOVED_ROUTE));
+    const text = await response.text();
+    assert.equal(response.status, 404);
+    assert.doesNotMatch(text, /"shapes"|"featureId"/, "no outline data");
+    // A 404 carries Next's own not-found policy ("private, no-cache, no-store, max-age=0, must-revalidate"), as any missing
+    // path does (see "a missing path ..." below): never storable, and no shared-cache lifetime.
+    const cacheControl = response.headers.get("cache-control") ?? "";
+    assert.match(cacheControl, /\bprivate\b/, `${REMOVED_ROUTE}: Cache-Control was "${cacheControl}"`);
+    assert.match(cacheControl, /\bno-store\b/, `${REMOVED_ROUTE}: Cache-Control was "${cacheControl}"`);
+    assert.doesNotMatch(cacheControl, /s-maxage|public|stale-while-revalidate/);
+    assertBaseline(response.headers, REMOVED_ROUTE);
   });
 
   it("a data-free geo response keeps its JSON type; with data it is JSON too", async () => {

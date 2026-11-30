@@ -32,7 +32,11 @@ describe("globe prototype: the browser makes no outbound request", () => {
       "src/features/globe/ask-client.ts",
       "src/features/globe/block-rows-client.ts",
       "src/features/globe/district-team-client.ts",
+      // The customer lens: the India map's outline file (GET) and one state's customers (POST).
+      "src/features/globe/india-layer-client.ts",
       "src/features/globe/layer-client.ts",
+      "src/features/globe/lenses/customers-client.ts",
+      "src/features/globe/lenses/dealers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",
@@ -57,8 +61,19 @@ describe("globe prototype: the browser makes no outbound request", () => {
     assert.match(client, /export async function fetchBoundaryLayer\(signal: AbortSignal\)/);
     const experience = read("src/features/globe/components/GlobeExperience.tsx");
     assert.match(experience, /fetchBoundaryLayer\(controller\.signal\)[\s\S]*mergeLayer\(manifest, file\.data\)/);
-    // Only the globe experience reaches the client, so no other component can start a request.
-    const importers = GLOBE_SOURCES.filter((f) => /from\s+["'][^"']*layer-client["']/.test(readFileSync(f, "utf8"))).map(rel);
+    // Only the globe experience reaches the client, so no other component can start a request. (The India client takes
+    // its error type from it.)
+    const importers = GLOBE_SOURCES.filter((f) => /from\s+["'][^"']*\/layer-client["']/.test(readFileSync(f, "utf8"))).map(rel);
+    assert.deepEqual(importers.sort(), ["src/features/globe/components/GlobeExperience.tsx", "src/features/globe/india-layer-client.ts"]);
+  });
+
+  it("the India layer client is a literal same-origin GET of the India file, and its answer goes through mergeLayer with the India identity", () => {
+    const client = read("src/features/globe/india-layer-client.ts");
+    assert.match(client, /const LAYER_URL = "\/geo\/india-boundaries\.json";/);
+    assert.match(client, /export async function fetchIndiaLayer\(signal: AbortSignal\)/);
+    const experience = read("src/features/globe/components/GlobeExperience.tsx");
+    assert.match(experience, /fetchIndiaLayer\(controller\.signal\)[\s\S]*mergeLayer\(india, indiaFile\.data, INDIA_LAYER\)/);
+    const importers = GLOBE_SOURCES.filter((f) => /from\s+["'][^"']*india-layer-client["']/.test(readFileSync(f, "utf8"))).map(rel);
     assert.deepEqual(importers, ["src/features/globe/components/GlobeExperience.tsx"]);
   });
 
@@ -78,7 +93,10 @@ describe("globe prototype: the browser makes no outbound request", () => {
     }
     for (const name of ["block-rows-client", "district-team-client"]) {
       const importers = GLOBE_SOURCES.filter((f) => new RegExp(`from\\s+["'][^"']*${name}["']`).test(readFileSync(f, "utf8"))).map(rel);
-      const allowed = name === "block-rows-client" ? ["src/features/globe/components/TeamSection.tsx", "src/features/globe/district-team-client.ts"] : ["src/features/globe/components/TeamSection.tsx"];
+      const allowed =
+        name === "block-rows-client"
+          ? ["src/features/globe/components/TeamSection.tsx", "src/features/globe/district-team-client.ts", "src/features/globe/lenses/customers-client.ts", "src/features/globe/lenses/dealers-client.ts"]
+          : ["src/features/globe/components/TeamSection.tsx"];
       assert.deepEqual(importers.sort(), allowed, name);
     }
   });
@@ -146,6 +164,8 @@ describe("globe prototype: three.js stays inside one lazy, browser-only folder",
       "src/app/api/globe/district-team/route.ts",
       "src/app/geo/globe-boundaries.json/route.ts",
       "src/app/globe/page.tsx",
+      // A network lens (dealers) is placed on the same places, so its server module reads the projected manifest.
+      "src/features/globe/lenses/network.server.ts",
     ]);
     const clientImporters = sources("src")
       .filter((f) => /^\s*["']use client["']/m.test(readFileSync(f, "utf8")))
@@ -153,18 +173,33 @@ describe("globe prototype: three.js stays inside one lazy, browser-only folder",
     assert.deepEqual(clientImporters, []);
   });
 
-  it("the Territory Workspace does not import the globe", () => {
-    const offenders = sources("src")
-      .filter((f) => !f.includes(`${join("src", "features", "globe")}`) && !f.includes(join("src", "app", "globe")))
-      // The globe's own outline and team routes are part of the globe; the workspace's route (geo/boundaries.json) is not.
-      .filter(
-        (f) =>
-          !["src/app/geo/globe-boundaries.json/route.ts", "src/app/api/globe/block-rows/route.ts", "src/app/api/globe/district-team/route.ts", "src/app/api/globe/ask/route.ts", "src/app/api/globe/ask-voice/route.ts", "src/app/api/globe/speak/route.ts"].includes(rel(f)) && !rel(f).startsWith("src/app/api/globe/team/"),
-      )
-      .filter((f) => /features\/globe|globe-prototype/.test(readFileSync(f, "utf8")))
-      .map(rel);
-    assert.deepEqual(offenders, []);
-    assert.doesNotMatch(read("src/app/geo/boundaries.json/route.ts"), /globe/i, "the workspace's boundary route does not know about the globe");
+  it("the Workspace and Overview read the globe's team through one server module, and their browser code only its colour rules", () => {
+    // Outside the globe's own folder and routes, the globe is reached in exactly these ways: the team in force, read by
+    // territory/dataset.server.ts and turned into the Workspace's data by territory/from-globe.server.ts (types only), and
+    // the pure people-per-place colour scale (globe/staffing.ts), so every page colours a place the same way.
+    const outside = sources("src")
+      .filter((f) => !f.includes(join("src", "features", "globe")) && !f.includes(join("src", "app", "globe")))
+      .filter((f) => !rel(f).startsWith("src/app/api/globe/") && rel(f) !== "src/app/geo/globe-boundaries.json/route.ts" && rel(f) !== "src/app/geo/india-boundaries.json/route.ts");
+    const reaches = new Map<string, string[]>();
+    for (const f of outside) {
+      const targets = [...readFileSync(f, "utf8").matchAll(/from\s+["']([^"']*(?:features\/globe|\.\.\/globe)\/[^"']+)["']/g)].map((m) => m[1].replace(/^.*globe\//, "globe/").replace(/\.tsx?$/, ""));
+      if (targets.length) reaches.set(rel(f), targets);
+    }
+    assert.deepEqual([...reaches.keys()].sort(), [
+      "src/features/territory/components/DetailsPanel.tsx",
+      "src/features/territory/dataset.server.ts",
+      "src/features/territory/from-globe.server.ts",
+      "src/features/territory/map-style.ts",
+      "src/features/territory/people.ts",
+    ]);
+    for (const [file, targets] of reaches) {
+      for (const target of targets) {
+        if (file.endsWith(".server.ts")) assert.match(target, /^globe\/(team-data\.server|server-types)$/, file + " reads " + target);
+        else assert.equal(target, "globe/staffing", file + " may use only the globe's colour rules, not " + target);
+      }
+    }
+    assert.match(read("src/features/territory/from-globe.server.ts"), /import type \{[^}]*\} from "\.\.\/globe\/server-types\.ts"/, "the names-bearing manifest is a type-only import");
+    assert.ok(!existsSync(join(ROOT, "src", "app", "geo", "boundaries.json")), "there is one outline route: the globe's validated file");
   });
 });
 

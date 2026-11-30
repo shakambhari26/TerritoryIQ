@@ -4,11 +4,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { ALIASES, AREAS_WITHOUT_OUTLINE, MOVED_BY_OUTLINE, TERRITORY_DISTRICT } from "../../src/features/globe/area-mapping.config.ts";
+import { ALIASES, AREAS_WITHOUT_OUTLINE, MOVED_BY_OUTLINE, TERRITORY_DISTRICT, TOWN_OUTLINES } from "../../src/features/globe/area-mapping.config.ts";
 import { unknownNames, verifyNote, wrongCounts } from "../../src/features/globe/ask-verify.ts";
+import { sourcePath, SOURCES } from "../../scripts/lib/sources.ts";
 
 /**
- * GUARDRAILS: the globe shows what AREA MAPPING.xlsx says and nothing else.
+ * GUARDRAILS: the globe shows what the team sheet says and nothing else.
  *
  *   1. An independent audit (scripts/globe/audit_sheet.py, which shares no code with the app and reads the .xlsx itself)
  *      passes: every row, person, role, vacancy, district and headcount matches the sheet.
@@ -17,7 +18,7 @@ import { unknownNames, verifyNote, wrongCounts } from "../../src/features/globe/
  *   4. A name in an AI answer that is not in the sheet is caught.
  */
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-const sheet = join(ROOT, "data-source", "AREA MAPPING.xlsx");
+const sheet = sourcePath(SOURCES.find((s) => s.key === "workbook")!);
 const overlay = join(ROOT, "data", "generated", "globe-overlay.json");
 const python = spawnSync("python3", ["--version"]).status === 0;
 
@@ -29,8 +30,9 @@ describe("no invented or mismatched data", () => {
     assert.match(run.stdout, /358 rows\. Globe: 357 rows placed/);
   });
 
-  it("a place without an outline always stays in the district its sheet row names", () => {
-    for (const [key, area] of Object.entries(AREAS_WITHOUT_OUTLINE)) {
+  it("a place without an outline (or drawn from a town outline) always stays in the district its sheet row names", () => {
+    // TOWN_OUTLINES (towns such as Siliguri) follow the same rule: placed like an area, never moved.
+    for (const [key, area] of [...Object.entries(AREAS_WITHOUT_OUTLINE), ...Object.entries(TOWN_OUTLINES)]) {
       assert.equal(area.district, TERRITORY_DISTRICT[key.split("|")[0]], `${key} is shown in ${area.district}`);
     }
   });

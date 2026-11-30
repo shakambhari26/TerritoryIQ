@@ -7,7 +7,7 @@
     "node": ">=20.9.0"
   },
   "scripts": {
-    "dev": "next dev -H 127.0.0.1",
+    "dev": "node scripts/dev.mjs next dev -H 127.0.0.1",
     "build": "next build",
     "start": "next start -H 127.0.0.1",
     "start:hosted": "node scripts/start-hosted.mjs",
@@ -23,12 +23,18 @@
     "data:fetch-osm": "node scripts/fetch-osm.mts",
     "data:build": "node scripts/build-data.mts",
     "data:build-globe": "node scripts/globe/build-area-map.mts && python3 -I scripts/globe/audit_sheet.py",
-    "data:audit-globe": "python3 -I scripts/globe/audit_sheet.py"
+    "data:audit-globe": "python3 -I scripts/globe/audit_sheet.py",
+    "data:build-dealers": "node scripts/globe/build-network.mts dealers",
+    "data:fetch-india": "node scripts/globe/fetch-india-osm.mts",
+    "data:build-india": "node scripts/globe/build-india-map.mts",
+    "data:build-customers": "node scripts/globe/build-customers.mts",
+    "team:dealer-primaries": "node scripts/globe/dealer-primaries.mts",
+    "team:adopt-sheet": "node scripts/globe/adopt-built-team.mts"
   },
   "dependencies": {
     "@google/genai": "2.32.0",
     "@supabase/supabase-js": "2.118.0",
-    "next": "16.4.1",
+    "next": "16.4.6",
     "postgres": "3.4.9",
     "react": "19.3.0",
     "react-dom": "19.3.0",
@@ -42,7 +48,7 @@
     "@types/three": "0.186.0",
     "axe-core": "^4.14.0",
     "eslint": "^9",
-    "eslint-config-next": "16.4.1",
+    "eslint-config-next": "16.4.6",
     "playwright-core": "^1.64.1",
     "tailwindcss": "^4",
     "typescript": "^5"

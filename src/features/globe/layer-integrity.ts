@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { layerProblem } from "../territory/layer-validation.ts";
-import { GLOBE_LAYER_FILE, GLOBE_LAYER_KIND } from "./layer-identity.ts";
+import { WEST_BENGAL_LAYER, type LayerIdentity } from "./layer-identity.ts";
 import type { GlobeManifest } from "./types.ts";
 
 export type GlobeLayerFault = "unavailable" | "missing" | "identity" | "tampered" | "invalid";
@@ -28,10 +28,11 @@ export type GlobeLayerResult = { ok: true; text: string; sha256: string } | { ok
 
 const fail = (fault: GlobeLayerFault, reason: string): GlobeLayerResult => ({ ok: false, fault, reason });
 
-export function verifyGlobeLayer(bytes: Uint8Array | null, manifest: GlobeManifest | null): GlobeLayerResult {
+/** `identity` says which outline file: West Bengal's (the default) or India's (the customer lens). */
+export function verifyGlobeLayer(bytes: Uint8Array | null, manifest: GlobeManifest | null, identity: LayerIdentity = WEST_BENGAL_LAYER): GlobeLayerResult {
   if (!manifest) return fail("unavailable", "The globe overlay manifest has not been built.");
-  const record = manifest.meta.inputs[GLOBE_LAYER_FILE];
-  if (!record || typeof record.sha256 !== "string" || typeof record.datasetId !== "string" || record.kind !== GLOBE_LAYER_KIND) {
+  const record = manifest.meta.inputs[identity.file];
+  if (!record || typeof record.sha256 !== "string" || typeof record.datasetId !== "string" || record.kind !== identity.kind) {
     return fail("unavailable", "The manifest records no globe outline file. Rebuild the overlay.");
   }
   if (bytes === null) return fail("missing", "The globe outline file has not been built.");
@@ -45,7 +46,7 @@ export function verifyGlobeLayer(bytes: Uint8Array | null, manifest: GlobeManife
     return fail("tampered", "The globe outline file is not valid JSON.");
   }
   const meta = (parsed as { meta?: { datasetId?: unknown; kind?: unknown } } | null)?.meta;
-  if (!meta || meta.datasetId !== record.datasetId || meta.kind !== GLOBE_LAYER_KIND) {
+  if (!meta || meta.datasetId !== record.datasetId || meta.kind !== identity.kind) {
     return fail("identity", "The file is not the dataset the globe overlay was validated against.");
   }
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -61,14 +62,14 @@ export function verifyGlobeLayer(bytes: Uint8Array | null, manifest: GlobeManife
 }
 
 /** Reads the file fresh on every call, so a file changed after the server started is caught, not served. */
-export async function readGlobeLayerFile(directory: string, manifest: GlobeManifest | null): Promise<GlobeLayerResult> {
+export async function readGlobeLayerFile(directory: string, manifest: GlobeManifest | null, identity: LayerIdentity = WEST_BENGAL_LAYER): Promise<GlobeLayerResult> {
   let bytes: Uint8Array | null;
   try {
-    bytes = await readFile(path.join(directory, GLOBE_LAYER_FILE));
+    bytes = await readFile(path.join(directory, identity.file));
   } catch {
     bytes = null;
   }
-  return verifyGlobeLayer(bytes, manifest);
+  return verifyGlobeLayer(bytes, manifest, identity);
 }
 
 /** The same value as the `/geo/:path*` rule in next.config.ts (tests/unit/response-headers-config.test.mts keeps the two equal). */

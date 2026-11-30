@@ -2,6 +2,9 @@
 
 import dynamic from "next/dynamic";
 import { Component, type ReactNode } from "react";
+import type { CustomerManifest } from "../lenses/customer-types";
+import type { NetworkManifest } from "../lenses/network-types";
+import type { LensId } from "../lenses/registry";
 import type { GlobeManifest } from "../types";
 
 /**
@@ -33,10 +36,24 @@ class LoadBoundary extends Component<{ children: ReactNode }, { failed: boolean 
   }
 }
 
-export function GlobeLoader({ manifest, aiEnabled = false }: { manifest: GlobeManifest; aiEnabled?: boolean }) {
+export function GlobeLoader({
+  manifest,
+  aiEnabled = false,
+  network = null,
+  india = null,
+  customers = null,
+  initialLens = "sales",
+}: {
+  manifest: GlobeManifest;
+  aiEnabled?: boolean;
+  network?: NetworkManifest | null;
+  india?: GlobeManifest | null;
+  customers?: CustomerManifest | null;
+  initialLens?: LensId;
+}) {
   return (
     <LoadBoundary>
-      <GlobeExperience manifest={manifest} aiEnabled={aiEnabled} />
+      <GlobeExperience manifest={manifest} aiEnabled={aiEnabled} network={network} india={india} customers={customers} initialLens={initialLens} />
     </LoadBoundary>
   );
 }

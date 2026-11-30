@@ -29,14 +29,13 @@ import {
   type Viewport,
 } from "@/features/geo/viewport";
 import { usePrefersReducedMotion } from "@/lib/use-reduced-motion";
-import type { GeoQuality } from "../quality";
 import { COMPACT_WIDTH, controlObstacles, fitClear, markerObstacles, openKeyRect, panPad } from "../map-layout";
 import { planLabels, type LabelAnchor } from "../map-labels";
 import { isBlockInteractive, visibleBlockIds, type MapContext } from "../map-level";
-import { ALLOCATION_FILL, MAP_BACKDROP, MAP_COLOR, PATTERNS, QUALITY_FILL, districtTint, patternUrl, type MapLayerMode, type PatternSpec } from "../map-style";
+import { MAP_BACKDROP, MAP_COLOR, PATTERNS, districtTint, patternUrl, type PatternSpec } from "../map-style";
 import type { TerritoryModel } from "../model";
 import { clusterPins, type PinCluster, type RepresentativePin } from "../representatives";
-import type { AllocationState, BoundaryLayer, BoundaryShape } from "../types";
+import type { BoundaryLayer, BoundaryShape } from "../types";
 import { KEY_PAN, MapControls, PanControls } from "./MapControls";
 import { MapKey, type PinLegend } from "./MapLegend";
 import { MARKER_GEOMETRY, RepresentativePins, markerRect } from "./RepresentativePins";
@@ -51,11 +50,10 @@ export interface GeoMapProps {
   load: LayerLoad;
   model: Pick<TerritoryModel, "featureById">;
   context: MapContext;
-  layerMode: MapLayerMode;
-  /** Allocation state of an official block. Districts are drawn neutral. */
-  stateOf: (featureId: string) => AllocationState;
-  /** How well a block is tied to the workbook (the data-quality layer). */
-  qualityOf: (featureId: string) => GeoQuality;
+  /** A place's fill: the Globe's colour for the number of people working there. Districts are drawn neutral. */
+  blockFill: (featureId: string) => string;
+  /** A place's colour band ("low", "few", "good", "many", or "none"), written on its outline as data-band. */
+  bandOf: (featureId: string) => string;
   /** Features to emphasise, including the focus. */
   highlighted: ReadonlySet<string>;
   /** The selected official unit, which gets the strongest outline. */
@@ -103,7 +101,7 @@ const Shapes = memo(function Shapes({
   context,
   fillOf,
   lineOf,
-  stateOf,
+  bandOf,
   lgdCodeOf,
   highlighted,
   dim,
@@ -114,7 +112,7 @@ const Shapes = memo(function Shapes({
   context: MapContext;
   fillOf: (id: string) => string;
   lineOf: (id: string) => { stroke: string; width: number; opacity: number };
-  stateOf: (id: string) => string;
+  bandOf: (id: string) => string;
   lgdCodeOf: (id: string) => number;
   highlighted: ReadonlySet<string>;
   dim: boolean;
@@ -151,7 +149,7 @@ const Shapes = memo(function Shapes({
             key={id}
             d={shape.d}
             data-fid={id}
-            data-state={stateOf(id)}
+            data-band={bandOf(id)}
             fill={fillOf(id)}
             fillRule="evenodd"
             fillOpacity={faded ? 0.25 : interactive ? 1 : 0.6}
@@ -228,9 +226,8 @@ export function GeoMap({
   load,
   model,
   context,
-  layerMode,
-  stateOf,
-  qualityOf,
+  blockFill,
+  bandOf,
   highlighted,
   focusId,
   selectionKey,
@@ -614,7 +611,8 @@ export function GeoMap({
   };
 
   // ---------------------------------------------------------------- drawing --
-  const shadeAll = layerMode !== "boundaries";
+  // Every place is coloured by its people, so every place is drawn at every level.
+  const shadeAll = true;
   const visibleBlocks = useMemo(
     () => visibleBlockIds(model, context, blockShapeIds, highlighted, shadeAll),
     [model, context, blockShapeIds, highlighted, shadeAll],
@@ -625,16 +623,9 @@ export function GeoMap({
     return out;
   }, [visibleBlocks, model, context]);
 
-  const fillOf = useCallback(
-    (id: string) => {
-      if (layerMode === "allocation") return ALLOCATION_FILL[stateOf(id)];
-      if (layerMode === "quality") return QUALITY_FILL[qualityOf(id)];
-      return MAP_COLOR.blockFill;
-    },
-    [layerMode, stateOf, qualityOf],
-  );
-  // White strokes make each shaded block its own cell; on the boundaries layer the fill is almost white, so a slate stroke is used.
-  const blockStroke = layerMode === "boundaries" ? MAP_COLOR.blockLine : MAP_COLOR.blockLineOnFill;
+  const fillOf = blockFill;
+  // White strokes make each coloured place its own cell.
+  const blockStroke = MAP_COLOR.blockLineOnFill;
   const lineOf = useCallback(
     (id: string) =>
       interactiveBlocks.has(id)
@@ -642,7 +633,6 @@ export function GeoMap({
         : { stroke: blockStroke, width: 0.5, opacity: 0.55 },
     [interactiveBlocks, blockStroke],
   );
-  const stateOfString = useCallback((id: string) => stateOf(id), [stateOf]);
   const lgdCodeOf = useCallback((id: string) => model.featureById.get(id)?.lgdCode ?? 0, [model]);
 
   const scale = viewport?.scale ?? 1;
@@ -767,7 +757,7 @@ export function GeoMap({
                 context={context}
                 fillOf={fillOf}
                 lineOf={lineOf}
-                stateOf={stateOfString}
+                bandOf={bandOf}
                 lgdCodeOf={lgdCodeOf}
                 highlighted={highlighted}
                 dim={dimOthers}
@@ -853,7 +843,7 @@ export function GeoMap({
           </svg>
 
           {/* Before the controls in the document, so the Tab order runs key, zoom, pan, markers. */}
-          <MapKey layerMode={layerMode} pins={keyPins} open={keyOpen} compact={size.width < COMPACT_WIDTH} onToggle={() => setKeyChosen(!keyOpen)} />
+          <MapKey pins={keyPins} open={keyOpen} compact={size.width < COMPACT_WIDTH} onToggle={() => setKeyChosen(!keyOpen)} />
           <MapControls
             onZoomIn={() => zoomBy(1.5)}
             onZoomOut={() => zoomBy(1 / 1.5)}

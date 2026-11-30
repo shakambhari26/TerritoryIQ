@@ -8,7 +8,19 @@ import type { GlobeManifest, Level, ManifestBlock, ManifestDistrict } from "../t
 import { BlockTeam, DistrictTeam, type Lookup } from "./TeamSection";
 
 /** A search box: type a district or block name, pick a result, the globe flies there. */
-export function SearchBox({ targets, onSelect, disabled }: { targets: readonly Target[]; onSelect: (target: Target) => void; disabled: boolean }) {
+/** `words` names the map's two levels: a district and a block in West Bengal, a state and a district on the map of India. */
+export function SearchBox({
+  targets,
+  onSelect,
+  disabled,
+  words = { area: "district", unit: "block" },
+}: {
+  targets: readonly Target[];
+  onSelect: (target: Target) => void;
+  disabled: boolean;
+  words?: { area: string; unit: string };
+}) {
+  const label = `Search a ${words.area} or ${words.unit}`;
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
   const id = useId();
@@ -21,7 +33,7 @@ export function SearchBox({ targets, onSelect, disabled }: { targets: readonly T
   return (
     <div className="relative" data-testid="globe-search">
       <label className="sr-only" htmlFor={`${id}-input`}>
-        Search a district or block
+        {label}
       </label>
       <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-ink-subtle">
         <circle cx="9" cy="9" r="5.5" />
@@ -35,7 +47,7 @@ export function SearchBox({ targets, onSelect, disabled }: { targets: readonly T
         disabled={disabled}
         autoComplete="off"
         spellCheck={false}
-        placeholder="Search a district or block"
+        placeholder={label}
         onChange={(event) => setQuery(event.target.value)}
         onKeyDown={(event) => {
           if (event.key === "Enter" && results[0]) {
@@ -52,7 +64,7 @@ export function SearchBox({ targets, onSelect, disabled }: { targets: readonly T
             <li key={`${target.kind}-${target.id}`}>
               <button type="button" onClick={() => pick(target)} className="flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-sm text-ink hover:bg-surface-muted">
                 <span className="truncate font-medium">{target.name}</span>
-                <span className="shrink-0 text-xs text-ink-muted">{target.kind === "district" ? "district" : target.context}</span>
+                <span className="shrink-0 text-xs text-ink-muted">{target.kind === "district" ? words.area : target.context}</span>
               </button>
             </li>
           ))}

@@ -22,7 +22,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </main>
         <footer data-app-chrome>
           <p className="mx-auto max-w-[1760px] px-4 pb-5 text-xs text-ink-muted sm:px-6 lg:px-8">
-            {SITE.name} · Local prototype. Overview and Workspace use the company workbook and Local Government Directory exports with provisional
+            {SITE.name} · Local prototype. Overview, Workspace and Globe show the same team, from the area-mapping sheet with
             boundaries; the Territory Map page is a data-free layout preview.
           </p>
         </footer>

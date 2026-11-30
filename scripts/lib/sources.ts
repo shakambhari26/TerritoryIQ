@@ -24,10 +24,13 @@ export interface SourceSpec {
 
 export const SOURCES: readonly SourceSpec[] = [
   {
+    // The team sheet. Until 2026-11-25 this was "AREA MAPPING.xlsx" (sha256 85c7f6a0…5fe3, docs/data-audit/
+    // workbook-inventory.md section 1), which stays in data-source/ unchanged. Its successor has the same 358 rows in
+    // its "Dump" sheet, plus the managers' designations (scripts/lib/workbook.ts reads both layouts).
     key: "workbook",
-    file: "AREA MAPPING.xlsx",
-    sha256: "85c7f6a02370562d0e38286f592a71014a61a365e68e9cb05dc10eac22295fe3",
-    recordedIn: "docs/data-audit/workbook-inventory.md, section 1",
+    file: "District_Person_Designation_Block_Mapping.xlsx",
+    sha256: "3147794293f54155969f666e43797bb91b613b7a0eb3a732b25157bb14656919",
+    recordedIn: "scripts/lib/sources.ts (supplied by the user on 2026-11-25)",
   },
   {
     key: "lgdDistricts",

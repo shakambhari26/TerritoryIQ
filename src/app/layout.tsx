@@ -35,16 +35,20 @@ export const viewport: Viewport = {
  */
 const EMBED_SCRIPT = `try{var q=new URLSearchParams(location.search).get("embed");if(q==="1")sessionStorage.setItem("tiq-embed","1");if(q==="0")sessionStorage.removeItem("tiq-embed");if(sessionStorage.getItem("tiq-embed")==="1"){var s=document.createElement("style");s.setAttribute("data-tiq-embed","");s.textContent="[data-app-chrome]{display:none!important}";document.head.appendChild(s)}}catch(e){}`;
 
+// suppressHydrationWarning on <html> and <body>: browser extensions (Liner, ColorZilla, Grammarly...) add attributes
+// such as data-liner-extension-version or cz-shortcut-listen to these two elements before React loads. It ignores
+// attribute differences on these elements only; mismatches in the page's own content are still reported.
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
     >
       <head>
         <script dangerouslySetInnerHTML={{ __html: EMBED_SCRIPT }} />
       </head>
-      <body className="min-h-full">
+      <body className="min-h-full" suppressHydrationWarning>
         <AppShell>{children}</AppShell>
       </body>
     </html>

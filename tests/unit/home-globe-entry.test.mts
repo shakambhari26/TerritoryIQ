@@ -130,21 +130,24 @@ describe("homepage globe entry: the Overview is unchanged around it", () => {
     assert.ok(header >= 0 && cardAt > header && dashboard > cardAt, "PageHeader, then the card, then the dashboard");
     assert.equal((page.match(/<GlobeEntryCard/g) ?? []).length, 1);
     assert.match(page, /^\s*<GlobeEntryCard \/>\s*$/m, "its own element, not inside the dataset ternary");
-    assert.ok(cardAt < order("{overview ?"), "rendered before the dataset condition, so it shows when the data is missing");
+    assert.ok(cardAt < order("{dataset ?"), "rendered before the dataset condition, so it shows when the data is missing");
   });
 
   it("keeps the Territory Overview heading, the dashboard, the missing-data fallback and the Workspace entry", () => {
     assert.match(page, /title="Territory Overview"/);
-    assert.match(page, /<OverviewDashboard data=\{overview\} layerMeta=\{getLayerMeta\(\)\} \/>/);
+    assert.match(page, /<OverviewDashboard dataset=\{dataset\} layerMeta=\{layerMeta\} \/>/);
     assert.match(page, /<DatasetMissing \/>/);
     assert.match(page, /href="\/workspace"[\s\S]*?Open the workspace/);
     assert.match(page, /<Badge( tone="warning")?>Local prototype<\/Badge>/);
     assert.doesNotMatch(page, /href="\/globe"/, "the page itself only renders the card; the card owns the globe link");
   });
 
-  it("OverviewDashboard still keeps its own Workspace link and does not mention the globe", () => {
+  it("OverviewDashboard keeps its own Workspace link, and its only globe link is to the team change", () => {
     const dashboard = strip(read("src/features/territory/components/OverviewDashboard.tsx"));
     assert.match(dashboard, /href="\/workspace"/);
-    assert.doesNotMatch(dashboard, /globe/i);
+    // The card owns the way to the globe; the dashboard only sends a reader to where team changes are made.
+    assert.deepEqual([...dashboard.matchAll(/href="(\/globe[^"]*)"/g)].map((m) => m[1]), ["/globe#team-manager"]);
+    // It reads the globe's numbers through the territory modules, never the globe feature itself (no Three.js, no outlines).
+    assert.doesNotMatch(dashboard, /from\s+["'][^"']*features\/globe/);
   });
 });

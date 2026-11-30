@@ -95,7 +95,7 @@ describe("everyone sees an update, and where the data came from", () => {
 
   it("a layer fetched from an API says so and says how to check it", () => {
     const sources = read("src/features/globe/sources.server.ts");
-    assert.match(sources, /kind: "api" \| "upload", from: "<plain words>", at: "<ISO time>"/);
+    assert.match(sources, /kind: "api" \| "upload" \| "built-in", from: "<plain words>", at: "<ISO time>"/);
     assert.match(read("src/features/globe/components/TeamUpdates.tsx"), /api: \{ text: "Live from API"/);
   });
 });

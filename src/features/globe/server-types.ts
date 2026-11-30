@@ -12,6 +12,8 @@ import type { GlobeManifest, ManifestBlock } from "./types.ts";
 
 export interface ServerRecord {
   unitId: string;
+  /** The row's number in the sheet it came from (absent for rows added in the app and for older saved versions). */
+  sourceRow?: number;
   /** The block label exactly as the workbook row writes it. */
   blockLabel: string;
   /** The workbook DISTRICT label: a sales territory, not an administrative district. */

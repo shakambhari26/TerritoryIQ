@@ -15,11 +15,18 @@ import { networkViolations, type AllowedFetch } from "./helpers/network-guard.mt
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
 const ALLOWED: AllowedFetch[] = [
-  { file: "src/features/territory/components/Workspace.tsx", url: "/geo/boundaries.json" },
+  // The Workspace draws the globe's own validated outlines, so both maps show the same places.
+  { file: "src/features/territory/components/Workspace.tsx", url: "/geo/globe-boundaries.json" },
   { file: "src/features/globe/layer-client.ts", url: "/geo/globe-boundaries.json" },
   { file: "src/features/globe/block-rows-client.ts", url: "/api/globe/block-rows", constant: "BLOCK_ROWS_URL", method: "POST" },
   // Everyone in one selected district (the team panel): a POST of `{ districtId }`, to its own route.
   { file: "src/features/globe/district-team-client.ts", url: "/api/globe/district-team", constant: "DISTRICT_TEAM_URL", method: "POST", bodyKey: "districtId" },
+  // The dealer lens: one selected district's dealers (or the state summary), a POST of `{ districtId }`, to its own route.
+  { file: "src/features/globe/lenses/dealers-client.ts", url: "/api/globe/dealers", constant: "DEALERS_URL", method: "POST", bodyKey: "districtId" },
+  // The customer lens: its own map of India (a GET of its validated outline file) and one state's customers (or the
+  // India-wide NB notes), a POST of `{ districtId }`, to its own route.
+  { file: "src/features/globe/india-layer-client.ts", url: "/geo/india-boundaries.json" },
+  { file: "src/features/globe/lenses/customers-client.ts", url: "/api/globe/customers", constant: "CUSTOMERS_URL", method: "POST", bodyKey: "districtId" },
   // The team assistant: a POST of `{ question }`; the answer streams back as text.
   { file: "src/features/globe/ask-client.ts", url: "/api/globe/ask", constant: "ASK_URL", method: "POST", bodyKey: "question" },
   // A spoken question (base64 WAV) and a spoken answer (its text), each to its own route.
@@ -61,7 +68,10 @@ describe("network guard: the real source tree", () => {
       "src/features/globe/ask-client.ts",
       "src/features/globe/block-rows-client.ts",
       "src/features/globe/district-team-client.ts",
+      "src/features/globe/india-layer-client.ts",
       "src/features/globe/layer-client.ts",
+      "src/features/globe/lenses/customers-client.ts",
+      "src/features/globe/lenses/dealers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",
@@ -78,16 +88,18 @@ describe("network guard: the real source tree", () => {
   });
 
   it("the server route for the globe's file is a GET that reads no request input and takes no URL", () => {
-    const route = sources["src/app/geo/globe-boundaries.json/route.ts"].replace(/\/\*[\s\S]*?\*\//g, "");
-    assert.match(route, /export async function GET\(\)/, "no request argument: nothing from the caller can choose a file");
-    assert.match(route, /path\.join\(process\.cwd\(\), "data", "generated"\)/);
-    assert.doesNotMatch(route, /request|searchParams|params|headers\(|cookies\(/);
+    for (const file of ["src/app/geo/globe-boundaries.json/route.ts", "src/app/geo/india-boundaries.json/route.ts"]) {
+      const route = sources[file].replace(/\/\*[\s\S]*?\*\//g, "");
+      assert.match(route, /export async function GET\(\)/, `${file}: no request argument: nothing from the caller can choose a file`);
+      assert.match(route, /path\.join\(process\.cwd\(\), "data", "generated"\)/);
+      assert.doesNotMatch(route, /request|searchParams|params|headers\(|cookies\(/);
+    }
   });
 });
 
 describe("network guard: it still blocks everything else", () => {
   const client = (url: string, extra = "") => `const LAYER_URL = "${url}";\nexport const load = (s: AbortSignal) => fetch(LAYER_URL, { signal: s, cache: "no-cache" });\n${extra}`;
-  const good = { "src/features/globe/layer-client.ts": client("/geo/globe-boundaries.json"), "src/features/territory/components/Workspace.tsx": client("/geo/boundaries.json") };
+  const good = { "src/features/globe/layer-client.ts": client("/geo/globe-boundaries.json"), "src/features/territory/components/Workspace.tsx": client("/geo/globe-boundaries.json") };
   const flagged = (sources: Record<string, string>) => networkViolations({ ...good, ...sources }, ALLOWED);
 
   it("accepts the two allowed requests as written", () => {
@@ -100,9 +112,11 @@ describe("network guard: it still blocks everything else", () => {
     }
   });
 
-  it("blocks a file asking for the other file's URL (the globe may not read the workspace layer, nor the reverse)", () => {
+  it("blocks a file asking for a URL other than its own (the old workspace layer, or another file's route)", () => {
+    // Both maps read the globe's validated outlines; the retired workspace layer and the team routes are not theirs to ask for.
     assert.match(flagged({ "src/features/globe/layer-client.ts": client("/geo/boundaries.json") }).join("\n"), /requests \/geo\/boundaries\.json, not \/geo\/globe-boundaries\.json/);
-    assert.match(flagged({ "src/features/territory/components/Workspace.tsx": client("/geo/globe-boundaries.json") }).join("\n"), /not \/geo\/boundaries\.json/);
+    assert.match(flagged({ "src/features/territory/components/Workspace.tsx": client("/geo/boundaries.json") }).join("\n"), /requests \/geo\/boundaries\.json, not \/geo\/globe-boundaries\.json/);
+    assert.match(flagged({ "src/features/territory/components/Workspace.tsx": client("/api/globe/block-rows") }).join("\n"), /not \/geo\/globe-boundaries\.json/);
   });
 
   it("blocks an arbitrary fetch URL: a variable, a template, a parameter or a concatenation, in any file", () => {

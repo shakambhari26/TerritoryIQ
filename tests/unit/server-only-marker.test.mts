@@ -14,7 +14,14 @@ const SRC = path.join(ROOT, "src");
  * `"use client"` file, even through a chain) is tests/unit/globe-names-on-demand.test.mts, "structure: client code
  * cannot reach the names-bearing manifest or its records".
  */
-const MARKED = ["src/features/territory/dataset.server.ts", "src/features/globe/team-data.server.ts", "src/features/globe/sources.server.ts"];
+const MARKED = [
+  "src/features/territory/dataset.server.ts",
+  "src/features/globe/team-data.server.ts",
+  "src/features/globe/sources.server.ts",
+  "src/features/globe/lenses/network.server.ts",
+  // The customer lens: the India map and the customer list (firms, owners, phones).
+  "src/features/globe/lenses/customers.server.ts",
+];
 
 function* sourceFiles(directory: string): Generator<string> {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {

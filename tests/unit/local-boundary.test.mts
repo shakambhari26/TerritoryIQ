@@ -124,11 +124,11 @@ describe("generated data stays out of public assets", () => {
     assert.deepEqual(offenders, []);
   });
 
-  it("the boundary layer is delivered only by a route handler that reads server-side data", () => {
-    const route = read("src/app/geo/boundaries.json/route.ts");
-    assert.match(route, /export function GET\(/);
-    assert.match(route, /getLayerText\(\)/);
-    assert.match(route, /no-store/);
+  it("the outline layer is delivered only by the globe's route handler, which reads server-side data", () => {
+    const route = read("src/app/geo/globe-boundaries.json/route.ts");
+    assert.match(route, /export async function GET\(/);
+    assert.match(route, /readGlobeLayerFile\(path\.join\(process\.cwd\(\), "data", "generated"\)/);
+    assert.match(read("src/features/territory/components/Workspace.tsx"), /"\/geo\/globe-boundaries\.json"/);
     assert.match(read("src/features/territory/dataset.server.ts"), /"data", "generated"/);
   });
 
@@ -140,12 +140,12 @@ describe("generated data stays out of public assets", () => {
     assert.deepEqual(offenders, []);
   });
 
-  it("only server pages and the route handler import the dataset module", () => {
+  it("only the two server pages import the dataset module", () => {
     const importers = sources("src", [".ts", ".tsx"])
       .filter((f) => /from\s+["'][^"']*dataset\.server["']/.test(readFileSync(f, "utf8")))
       .map(rel)
       .sort();
-    assert.deepEqual(importers, ["src/app/geo/boundaries.json/route.ts", "src/app/page.tsx", "src/app/workspace/page.tsx"]);
+    assert.deepEqual(importers, ["src/app/page.tsx", "src/app/workspace/page.tsx"]);
   });
 });
 
@@ -183,28 +183,30 @@ describe("boundary layer: provisional and attributed", () => {
 });
 
 describe("outbound network", () => {
-  it("the app source holds no external URL except the user-clicked OpenStreetMap relation link", () => {
+  it("the app source holds no external URL", () => {
     const external = /https?:\/\/(?!127\.0\.0\.1|localhost)[^\s"'`)]+/gi;
     const found: string[] = [];
     for (const file of sources("src")) {
       for (const url of readFileSync(file, "utf8").match(external) ?? []) found.push(`${rel(file)} ${url}`);
     }
-    assert.deepEqual(found, ["src/features/territory/components/DetailsPanel.tsx https://www.openstreetmap.org/relation/${feature.boundary.relationId}"]);
-    const link = read("src/features/territory/components/DetailsPanel.tsx");
-    assert.match(link, /href=\{`https:\/\/www\.openstreetmap\.org\/relation\/\$\{feature\.boundary\.relationId\}`\}[^>]*rel="noopener noreferrer"/);
+    // The globe's validated outlines carry no OpenStreetMap relation ID, so the old user-clicked relation link went with them.
+    assert.deepEqual(found, []);
   });
 
   it("the only requests the app makes are same-origin fetches of four literal URLs, one from each of four files", () => {
     const pattern = /\bfetch\s*\(|XMLHttpRequest|\bWebSocket\b|\bEventSource\b|sendBeacon|navigator\.geolocation/;
     const offenders = sources("src").filter((f) => pattern.test(readFileSync(f, "utf8"))).map(rel).sort();
-    // The Territory Workspace (its own layer), the globe's layer client (the globe's own file), and the globe's two team
+    // The Territory Workspace (the globe's outline file), the globe's layer client (the globe's own file), and the globe's two team
     // lookups (a POST of `{ blockId }` and a POST of `{ districtId }`). A fifth place, or a file asking for another's URL,
     // fails here (rule and its negative tests: globe-network-guard.test.mts).
     assert.deepEqual(offenders, [
       "src/features/globe/ask-client.ts",
       "src/features/globe/block-rows-client.ts",
       "src/features/globe/district-team-client.ts",
+      "src/features/globe/india-layer-client.ts",
       "src/features/globe/layer-client.ts",
+      "src/features/globe/lenses/customers-client.ts",
+      "src/features/globe/lenses/dealers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",
@@ -218,8 +220,11 @@ describe("outbound network", () => {
       "src/features/territory/components/Workspace.tsx",
     ]);
     const expected: Record<string, string> = {
-      "src/features/territory/components/Workspace.tsx": "/geo/boundaries.json",
+      "src/features/territory/components/Workspace.tsx": "/geo/globe-boundaries.json",
       "src/features/globe/layer-client.ts": "/geo/globe-boundaries.json",
+      "src/features/globe/india-layer-client.ts": "/geo/india-boundaries.json",
+      "src/features/globe/lenses/dealers-client.ts": "/api/globe/dealers",
+      "src/features/globe/lenses/customers-client.ts": "/api/globe/customers",
       "src/features/globe/block-rows-client.ts": "/api/globe/block-rows",
       "src/features/globe/district-team-client.ts": "/api/globe/district-team",
       "src/features/globe/ask-client.ts": "/api/globe/ask",
@@ -235,6 +240,8 @@ describe("outbound network", () => {
       "src/features/globe/team-clients/restore.ts": "/api/globe/team/restore",
     };
     const constants: Record<string, string> = {
+      "src/features/globe/lenses/dealers-client.ts": "DEALERS_URL",
+      "src/features/globe/lenses/customers-client.ts": "CUSTOMERS_URL",
       "src/features/globe/block-rows-client.ts": "BLOCK_ROWS_URL",
       "src/features/globe/district-team-client.ts": "DISTRICT_TEAM_URL",
       "src/features/globe/ask-client.ts": "ASK_URL",
@@ -262,16 +269,42 @@ describe("outbound network", () => {
     assert.match(client, /\{ signal, cache: "no-cache" \}/, "same request options as the workspace: no credentials, headers or body");
   });
 
-  it("only scripts/fetch-osm.mts reaches the network, with a generic User-Agent and no address", () => {
+  it("only the two OpenStreetMap outline fetches reach the network, with a generic User-Agent and no address", () => {
     const reaching = sources("scripts")
       .filter((f) => /\bfetch\s*\(|https?:\/\/|node:https?|node:net/.test(readFileSync(f, "utf8")))
-      .map(rel);
-    assert.deepEqual(reaching.filter((f) => !f.endsWith("verify-public-assets.mjs")), ["scripts/fetch-osm.mts"]);
-    const fetcher = read("scripts/fetch-osm.mts");
-    assert.match(fetcher, /const USER_AGENT = "TerritoryIQ-local-prototype\/0\.1";/);
-    assert.doesNotMatch(fetcher.match(/const USER_AGENT = [^\n]*/)![0], /@/);
-    assert.equal(fetcher.match(/"User-Agent":/g)?.length, 1, "the header is set in exactly one place");
-    assert.doesNotMatch(fetcher, /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}/, "no email address anywhere in the fetch script");
+      .map(rel)
+      .sort();
+    // West Bengal (scripts/fetch-osm.mts) and India for the customer lens (scripts/lib/overpass.ts, used only by
+    // scripts/globe/fetch-india-osm.mts, which makes no request itself).
+    assert.deepEqual(reaching.filter((f) => !f.endsWith("verify-public-assets.mjs") && !f.endsWith("scripts/dev.mjs")), ["scripts/fetch-osm.mts", "scripts/lib/overpass.ts"]);
+    assert.doesNotMatch(read("scripts/globe/fetch-india-osm.mts"), /\bfetch\s*\(/, "the India script asks through the shared client only");
+    for (const file of ["scripts/fetch-osm.mts", "scripts/lib/overpass.ts"]) {
+      const fetcher = read(file);
+      assert.match(fetcher, /const USER_AGENT = "TerritoryIQ-local-prototype\/0\.1";/, file);
+      assert.doesNotMatch(fetcher.match(/const USER_AGENT = [^\n]*/)![0], /@/);
+      assert.equal(fetcher.match(/"User-Agent":/g)?.length, 1, `${file}: the header is set in exactly one place`);
+      assert.doesNotMatch(fetcher, /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z]{2,}/, `${file}: no email address anywhere`);
+    }
+  });
+
+  it("the India outline fetch reads no sheet and no firm name, so it cannot send any", () => {
+    const fetcher = read("scripts/globe/fetch-india-osm.mts");
+    const imports = [...fetcher.matchAll(/from "([^"]+)"/g)].map((m) => m[1]).sort();
+    assert.deepEqual(imports, ["../../src/features/globe/lenses/customers.config.ts", "../lib/overpass.ts", "../lib/sources.ts", "node:path"], "place rules only: never the customer sheet or the reviewed firm names");
+    assert.doesNotMatch(read("src/features/globe/lenses/customers.config.ts"), /^import /m, "the place rules import nothing");
+    assert.doesNotMatch(fetcher, /readFirstSheet|readWorkbook|lib\/xlsx|customer-notes|SOURCE_DIR/);
+    const client = read("scripts/lib/overpass.ts");
+    assert.match(client, /body: new URLSearchParams\(\{ data: body \}\)/, "the request body is the geographic query alone");
+  });
+
+  it("the dev launcher only talks to, and only starts, a service on this machine", () => {
+    const launcher = read("scripts/dev.mjs");
+    assert.equal(launcher.match(/\bfetch\s*\(/g)?.length, 1, "one request: the local service's health check");
+    const guard = launcher.indexOf('if (!["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)) return;');
+    assert.ok(guard > 0, "VISIT_INTEL_URL must be a loopback address");
+    assert.ok(guard < launcher.indexOf("await healthy("), "the loopback check comes before the request");
+    assert.match(launcher, /"--host", "127\.0\.0\.1"/, "the service binds 127.0.0.1");
+    assert.doesNotMatch(launcher, /node:https?|node:net/);
   });
 
   it("the fetch script reads no workbook or staff data, so it cannot send any", () => {

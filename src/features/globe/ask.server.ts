@@ -3,12 +3,13 @@ import { ApiError, GoogleGenAI, ThinkingLevel } from "@google/genai";
 import type { ServerManifest } from "./server-types";
 import { currentTeam } from "./team-data.server";
 import { SUGGESTED_QUESTIONS, TRANSCRIPT_MARK } from "./ask-questions";
-import { ROLE_NAME, ROLE_ORDER } from "./staffing";
+import { isManager, isWorkRole, MANAGER_ROLES, ROLE_NAME, ROLE_ORDER } from "./staffing";
 import { verifyNote, type KnownNames } from "./ask-verify";
 
 /**
- * The globe's team assistant. Server only. It answers questions about the sales team from the area-mapping sheet and
- * nothing else, streamed line by line:
+ * The globe's team assistant. Server only. It answers questions about the sales team from the team sheet and nothing
+ * else, streamed line by line. People numbers are the working team (ASM, Primary, Secondary, DSO), as on the map; the
+ * managers over each place (GM, DGM, AGM, ...) are known by name and title but never counted.
  *
  *   - with GEMINI_API_KEY set, Google Gemini (gemini-3.8-flash, or GEMINI_MODEL) answers from a fact sheet built here (every district, every
  *     place with its team, the most stretched people), told to use only those facts;
@@ -44,7 +45,7 @@ interface Facts {
   places: Place[];
   districts: Array<{ name: string; places: Place[]; staff: number; average: number; noField: number; vacant: number; roleShare: Record<string, number> }>;
   people: Array<{ name: string; roles: string[]; places: Place[] }>;
-  totals: { people: number; places: number; average: number; field: number; vacant: number; noField: number };
+  totals: { people: number; managers: number; places: number; average: number; field: number; vacant: number; noField: number };
   text: string;
 }
 
@@ -58,7 +59,9 @@ function buildFacts(server: ServerManifest): Facts {
       for (const record of b.records) {
         for (const p of record.people) {
           if (p.role !== role) continue;
-          if (p.vacant || !p.name) vacancies.push(ROLE_NAME[role]);
+          if (p.vacant || !p.name) {
+            if (isWorkRole(role)) vacancies.push(ROLE_NAME[role]);
+          }
           else if (!seen.has(`${role}:${p.name.toLowerCase()}`)) {
             seen.add(`${role}:${p.name.toLowerCase()}`);
             people.push({ name: p.name, role });
@@ -95,7 +98,9 @@ function buildFacts(server: ServerManifest): Facts {
   }
   const people = [...byPerson.values()].map((p) => ({ name: p.name, roles: [...p.roles], places: p.places })).sort((a, b) => b.places.length - a.places.length);
   const totals = {
-    people: byPerson.size,
+    // The working team only, as the map counts it; managers are counted on their own.
+    people: people.filter((p) => p.roles.some(isWorkRole)).length,
+    managers: people.filter((p) => p.roles.some(isManager)).length,
     places: places.length,
     average: places.reduce((n, p) => n + p.staff, 0) / places.length,
     field: places.reduce((n, p) => n + p.field, 0) / places.length,
@@ -103,10 +108,13 @@ function buildFacts(server: ServerManifest): Facts {
     noField: places.filter((p) => p.field === 0).length,
   };
 
+  // How a role is written in the fact sheet: the working roles by their key (explained below), managers by their title.
+  const word = (role: string) => (isManager(role) ? ROLE_NAME[role] : role);
   // The fact sheet the AI answers from. Stable text (no dates, sorted).
   const lines: string[] = [
-    `WEST BENGAL SALES TEAM (source: area-mapping sheet). ${totals.people} people, ${totals.places} places (blocks and municipal areas), ${totals.average.toFixed(2)} people per place on average, ${totals.field.toFixed(2)} field staff per place (field staff = everyone except the ASM), ${totals.noField} places with no field staff, ${totals.vacant} vacant positions.`,
+    `WEST BENGAL SALES TEAM (source: team sheet). ${totals.people} people in the working team, ${totals.places} places (blocks and municipal areas), ${totals.average.toFixed(2)} people per place on average, ${totals.field.toFixed(2)} field staff per place (field staff = Primary, Secondary and DSO), ${totals.noField} places with no field staff, ${totals.vacant} vacant positions. ${totals.managers} managers oversee them.`,
     "Roles: ASM = Area Sales Manager (manages the area), PRIMARY = Primary Sales Officer, SECONDARY = Secondary Sales Officer, DSO = Distributor Sales Officer. Headcount bands used on the map: 1-2 people = hire here, 3, 4, 5 or more.",
+    `Managers (listed with their title; NOT counted in any people number, headcount or band): ${MANAGER_ROLES.map((r) => ROLE_NAME[r]).join(", ")}.`,
     "",
     "DISTRICTS (fewest people per place first): name | places | people | people per place | places with no field staff | vacant | share of places with a Primary / Secondary / DSO",
     ...districts.map(
@@ -122,12 +130,15 @@ function buildFacts(server: ServerManifest): Facts {
     }),
     "",
     "PEOPLE (most places first): name | roles | number of places | districts | places",
-    ...people.map((p) => `${p.name} | ${p.roles.join(", ")} | ${p.places.length} | ${[...new Set(p.places.map((x) => x.district))].sort().join(", ")} | ${p.places.map((x) => x.name).sort().join(", ")}`),
+    ...people.map((p) => `${p.name} | ${p.roles.map(word).join(", ")} | ${p.places.length} | ${[...new Set(p.places.map((x) => x.district))].sort().join(", ")} | ${p.places.map((x) => x.name).sort().join(", ")}`),
     "",
-    "PLACES: district | place | people | team (role: name) | vacant positions",
+    "PLACES: district | place | people (working team) | team (role: name) | managers (title: name) | vacant positions",
     ...[...places]
       .sort((a, b) => a.district.localeCompare(b.district) || a.name.localeCompare(b.name))
-      .map((p) => `${p.district} | ${p.name} | ${p.staff} | ${p.people.map((x) => `${x.role}: ${x.name}`).join("; ")} | ${p.vacancies.join(", ") || "none"}`),
+      .map(
+        (p) =>
+          `${p.district} | ${p.name} | ${p.staff} | ${p.people.filter((x) => isWorkRole(x.role)).map((x) => `${x.role}: ${x.name}`).join("; ")} | ${p.people.filter((x) => isManager(x.role)).map((x) => `${word(x.role)}: ${x.name}`).join("; ") || "none"} | ${p.vacancies.join(", ") || "none"}`,
+      ),
   ];
   return { places, districts, people, totals, text: lines.join("\n") };
 }
@@ -175,14 +186,15 @@ function localAnswer(question: string, f: Facts): string {
     return [
       `**${person.name}** works as ${roles} in **${plural(person.places.length, "place")}**:`,
       ...[...byDistrict].map(([d, names]) => `- ${d}: ${names.sort().join(", ")}`),
-      person.places.length >= 6 && !person.roles.includes("ASM") ? `\nThat is a wide area for one field person — a hire nearby would take load off.` : "",
+      person.places.length >= 6 && person.roles.every((r) => isWorkRole(r) && r !== "ASM") ? `\nThat is a wide area for one field person — a hire nearby would take load off.` : "",
     ].join("\n");
   }
   if (place && !(district && fold(district.name) === fold(place.name) && !has("block"))) {
     return [
       `**${place.name}** (${place.district}) has **${plural(place.staff, "person", "people")}**:`,
-      ...place.people.map((p) => `- ${p.name} — ${ROLE_NAME[p.role]}`),
+      ...place.people.filter((p) => isWorkRole(p.role)).map((p) => `- ${p.name} — ${ROLE_NAME[p.role]}`),
       place.vacancies.length ? `- Vacant: ${place.vacancies.join(", ")}` : "",
+      place.people.some((p) => isManager(p.role)) ? `\nManagers over this place (not counted): ${place.people.filter((p) => isManager(p.role)).map((p) => `${p.name} (${ROLE_NAME[p.role]})`).join(", ")}.` : "",
       place.field === 0 ? `\nOnly the ASM is listed here: **no field staff**. This is a place to hire.` : place.staff <= 2 ? `\nWith only ${plural(place.staff, "person", "people")}, this place is short of people.` : "",
     ]
       .filter(Boolean)
@@ -191,10 +203,16 @@ function localAnswer(question: string, f: Facts): string {
   if (district) {
     const sorted = [...district.places].sort((a, b) => a.staff - b.staff);
     const asms = [...new Set(district.places.flatMap((p) => p.people.filter((x) => x.role === "ASM").map((x) => x.name)))];
+    // Managers over the district, most senior first, each with their title(s).
+    const managers = new Map<string, Set<string>>();
+    for (const x of district.places.flatMap((p) => p.people.filter((y) => isManager(y.role)))) managers.set(x.name, (managers.get(x.name) ?? new Set()).add(x.role));
+    const seniority = (roles: Set<string>) => Math.min(...[...roles].map((r) => (MANAGER_ROLES as readonly string[]).indexOf(r)));
+    const managerLine = [...managers].sort((a, b) => seniority(a[1]) - seniority(b[1]) || a[0].localeCompare(b[0])).map(([n, roles]) => `${n} (${[...roles].map((r) => ROLE_NAME[r]).join(", ")})`);
     const rank = f.districts.indexOf(district) + 1;
     return [
       `**${district.name}**: ${plural(district.staff, "person", "people")} across ${plural(district.places.length, "place")} — **${district.average.toFixed(1)} people per place** (state average ${f.totals.average.toFixed(1)}; rank ${rank} of ${f.districts.length}, fewest first).`,
-      `- Area Sales Manager: ${asms.join(", ")}`,
+      `- Area Sales Manager: ${asms.join(", ") || "none listed"}`,
+      ...(managerLine.length ? [`- Managers: ${managerLine.join(", ")}`] : []),
       `- Places with no field staff: ${district.noField}${district.noField ? ` (${district.places.filter((p) => p.field === 0).map((p) => p.name).join(", ")})` : ""}`,
       `- Vacant positions: ${district.vacant}`,
       `- Places with a Primary / Secondary / DSO: ${Math.round(district.roleShare.PRIMARY * 100)}% / ${Math.round(district.roleShare.SECONDARY * 100)}% / ${Math.round(district.roleShare.DSO * 100)}%`,
@@ -228,7 +246,7 @@ function localAnswer(question: string, f: Facts): string {
     ].join("\n");
   }
   if (has("stretch", "overload", "busy", "most places", "workload", "load", "cover")) {
-    const field = f.people.filter((p) => !p.roles.includes("ASM")).slice(0, 8);
+    const field = f.people.filter((p) => p.roles.every((r) => isWorkRole(r) && r !== "ASM")).slice(0, 8);
     return [
       "Field staff who cover the most places (excluding Area Sales Managers):",
       "",
@@ -265,22 +283,22 @@ function localAnswer(question: string, f: Facts): string {
     const best = f.districts.at(-1)!;
     const worst = f.districts[0];
     return [
-      `**West Bengal sales team** (from the area-mapping sheet):`,
-      `- ${f.totals.people} people across ${f.totals.places} places in ${f.districts.length} districts`,
+      `**West Bengal sales team** (from the team sheet):`,
+      `- ${f.totals.people} people across ${f.totals.places} places in ${f.districts.length} districts, with ${f.totals.managers} managers over them`,
       `- ${f.totals.average.toFixed(1)} people per place on average; ${f.totals.field.toFixed(1)} of them field staff`,
       `- ${f.totals.noField} places with no field staff; ${f.totals.vacant} vacant positions`,
       `- Fewest people per place: **${worst.name}** (${worst.average.toFixed(1)}); most: **${best.name}** (${best.average.toFixed(1)})`,
     ].join("\n");
   }
   return [
-    "I answer from the area-mapping sheet. Try one of these:",
+    "I answer from the team sheet. Try one of these:",
     ...SUGGESTED_QUESTIONS.map((s) => `- ${s}`),
     "- Or name a district, a block or a person, e.g. \"Who works in Patrasayer?\"",
   ].join("\n");
 }
 
 // ------------------------------------------------------------------- answer --
-const SYSTEM = `You are the sales-team assistant inside TerritoryIQ, used by the managing director and the head of sales of a company selling in West Bengal, India. You answer questions about who works where, using ONLY the fact sheet below (built from the company's area-mapping sheet).
+const SYSTEM = `You are the sales-team assistant inside TerritoryIQ, used by the managing director and the head of sales of a company selling in West Bengal, India. You answer questions about who works where, using ONLY the fact sheet below (built from the company's team sheet). Managers (GM, DGM, AGM, Consultant and the like) are listed with their title but are never counted in any people number.
 
 Rules:
 - Use only the fact sheet. If it does not contain the answer, say so plainly. Never guess names, numbers or places.

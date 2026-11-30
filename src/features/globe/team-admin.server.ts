@@ -4,7 +4,7 @@ import { applyTeamChange, teamDirectory } from "./roster/team-change.server";
 import { parseTeamChange } from "./team-change";
 import { addPerson, applyRoster, diffRosters, removePerson, rosterOf, ROLES, type Roster } from "./roster/roster.server";
 import { importSheet } from "./roster/sheet-import.server";
-import { ROLE_NAME } from "./staffing";
+import { ROLE_NAME, ROLE_ORDER } from "./staffing";
 import { baseTeam, currentTeam, reloadTeam } from "./team-data.server";
 import { dataSources } from "./sources.server";
 import { teamStore } from "./team-store.server";
@@ -119,14 +119,14 @@ export async function teamHistory(): Promise<Result<{ versions: VersionMeta[]; c
   return { ok: true, data: { versions, currentId: team?.versionId ?? 0 } };
 }
 
-/** Restores a saved version, or (versionId 0) the team as built from the original area-mapping sheet. */
+/** Restores a saved version, or (versionId 0) the team as built from the team sheet. */
 export async function restoreVersion(versionId: number): Promise<Result<VersionMeta>> {
   if (!Number.isInteger(versionId) || versionId < 0) return fail(400, "Unknown version.");
   let roster: Roster | null;
   let what: string;
   if (versionId === 0) {
     roster = (await baseTeam())?.roster ?? null;
-    what = "the original area-mapping sheet";
+    what = "the team sheet the app was built with";
   } else {
     roster = await teamStore().roster(versionId);
     what = `version ${versionId}`;
@@ -159,7 +159,7 @@ export async function teamPeople(): Promise<Result<{ people: TeamPerson[] }>> {
   const districtName = new Map(team.server.districts.map((d) => [d.id, d.name]));
   const blocks = new Map(team.server.blocks.map((b) => [b.id, b]));
   const ref = (id: string): PlaceRef => ({ blockId: id, place: blocks.get(id)?.name ?? id, district: districtName.get(blocks.get(id)?.districtId ?? "") ?? "" });
-  const order = ["ASM", "PRIMARY", "SECONDARY", "DSO"];
+  const order: readonly string[] = ROLE_ORDER;
   const roster = rosterOf(team.server);
   const rolesAt = new Map<string, Record<string, string[]>>();
   for (const [blockId, rows] of Object.entries(roster)) {

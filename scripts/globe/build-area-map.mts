@@ -1,15 +1,21 @@
 /**
- * Builds the globe from the area-mapping sheet: one map unit per place the sheet names, each carrying every sheet row
- * (ASM, PRIMARY, SECONDARY, DSO) that lists it. Nothing else feeds the globe: no visits, customers or inferred links.
+ * Builds the globe from the team sheet: one map unit per place the sheet names, each carrying every sheet row that lists
+ * it, with its working team (ASM, PRIMARY, SECONDARY, DSO) and its managers (GM, DGM, AGM, Consultant, ...). Managers
+ * are listed but not counted in any headcount. Nothing else feeds the globe: no visits, customers or inferred links.
  *
  *   node scripts/globe/build-area-map.mts           # writes data/generated/globe-overlay.json and globe-boundaries.json
  *   node scripts/globe/build-area-map.mts --check   # resolve and report, write nothing
  *
  * Inputs (read-only, offline)
- *   data-source/AREA MAPPING.xlsx       the sheet (hash-checked by scripts/lib/sources.ts)
+ *   data-source/<team sheet>.xlsx       the team sheet named in scripts/lib/sources.ts (hash-checked there):
+ *                                       District_Person_Designation_Block_Mapping.xlsx since 2026-11-25
  *   data/raw/osm/*-geom-*.json          OpenStreetMap district (admin 5) and block (admin 6) relations
  *   data/generated/dataset.json         official LGD district / block codes, used only to label units with their code
- *   scripts/globe/area-mapping.config.ts how each sheet row lands on the map (reviewed rules; see that file)
+ *   src/features/globe/area-mapping.config.ts  how each sheet row lands on the map (reviewed rules; see that file)
+ *
+ * A team sheet with designations also carries a "Person wise Mapping" and a "District wise Mapping" sheet. They are
+ * summaries of the block sheet, so the build checks them against it and prints every difference (it does not fail on
+ * them: the block sheet is what the globe shows).
  *
  * Every sheet row must resolve to exactly one of: an OpenStreetMap block outline (automatic name match inside the
  * row's district, or an explicit alias), an area without an outline (placed in its district, never given an invented
@@ -24,7 +30,9 @@
 import { createHash } from "node:crypto";
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { ALIASES, AREAS_WITHOUT_OUTLINE, MOVED_BY_OUTLINE, OUTSIDE_STATE, TERRITORY_DISTRICT } from "../../src/features/globe/area-mapping.config.ts";
+import { ALIASES, AREAS_WITHOUT_OUTLINE, MOVED_BY_OUTLINE, OUTSIDE_STATE, TERRITORY_DISTRICT, TOWN_OUTLINES } from "../../src/features/globe/area-mapping.config.ts";
+import { intersectRings, subtractRing } from "../../src/features/geo/clip.ts";
+import { isManager, isWorkRole } from "../../src/features/globe/staffing.ts";
 import { buildCanonical, matchKey, placeName, tidyName } from "../../src/features/globe/roster/sheet-clean.ts";
 import { districtOfBlock, osmName, relationToGeometry, type OsmRelation } from "../../src/features/geo/osm.ts";
 import type { Polygon as GeoPolygon } from "../../src/features/geo/geometry.ts";
@@ -42,7 +50,7 @@ const RAW_OSM = path.join(ROOT, "data", "raw", "osm");
 /** Douglas-Peucker tolerance in degrees (about 65 m), the same as the workspace layer. */
 const TOLERANCE_DEGREES = 0.0006;
 const STATUS =
-  "Provisional outlines from OpenStreetMap (community-sourced, simplified, not official boundaries). Who works where comes only from the area-mapping sheet.";
+  "Provisional outlines from OpenStreetMap (community-sourced, simplified, not official boundaries). Who works where comes only from the team sheet.";
 
 // ------------------------------------------------------------------ sources --
 const checks = await checkSources();
@@ -67,15 +75,27 @@ const lgdBlocks = dataset.features.filter((f) => f.kind === "block");
 
 // ---------------------------------------------------------------- geometry --
 const relations: OsmRelation[] = [];
+/** Closed OpenStreetMap ways (town outlines, places-geom-*.json), by way ID. */
+const townWays = new Map<number, GeoPolygon["outer"]>();
 const snapshots = new Set<string>();
 const rawFiles = (await readdir(RAW_OSM)).filter((f) => /-geom-\d+\.json$/.test(f)).sort();
 const rawSha: Record<string, string> = {};
 for (const file of rawFiles) {
   const bytes = await readFile(path.join(RAW_OSM, file));
   rawSha[file] = createHash("sha256").update(bytes).digest("hex");
-  const json = JSON.parse(bytes.toString("utf8")) as { elements: OsmRelation[]; osm3s?: { timestamp_osm_base?: string } };
+  const json = JSON.parse(bytes.toString("utf8")) as {
+    elements: Array<OsmRelation & { type?: string; geometry?: Array<{ lat: number; lon: number }> }>;
+    osm3s?: { timestamp_osm_base?: string };
+  };
   if (json.osm3s?.timestamp_osm_base) snapshots.add(json.osm3s.timestamp_osm_base);
-  relations.push(...json.elements);
+  for (const element of json.elements) {
+    if (element.type === "way") {
+      const ring = (element.geometry ?? []).map((g): [number, number] => [g.lon, g.lat]);
+      const closed = ring.length >= 4 && ring[0][0] === ring.at(-1)![0] && ring[0][1] === ring.at(-1)![1];
+      if (!closed) throw new Error(`OpenStreetMap way ${element.id} (${file}) is not a closed outline.`);
+      townWays.set(element.id, ring);
+    } else relations.push(element);
+  }
 }
 const osmManifest = JSON.parse(await readFile(path.join(RAW_OSM, "manifest.json"), "utf8")) as Array<{ fetchedAt: string }>;
 const retrievedAt = osmManifest.map((m) => m.fetchedAt).sort().at(-1)!;
@@ -122,7 +142,7 @@ for (const r of relations) {
 // ------------------------------------------------------------- resolve rows --
 type Resolution =
   | { kind: "outline"; block: OsmBlock; rule: "automatic" | "alias"; note: string | null }
-  | { kind: "area"; key: string; name: string; district: OsmDistrict; note: string }
+  | { kind: "area"; key: string; name: string; district: OsmDistrict; note: string; town: boolean }
   | { kind: "outside"; note: string };
 
 const problems: string[] = [];
@@ -134,7 +154,7 @@ for (const unit of sheet.units) {
   const label = unit.blockLabel.trim();
   const ruleKey = `${territory}|${label}`;
   const where = `row ${unit.sourceRow} (${ruleKey})`;
-  const ruleCount = [ALIASES[ruleKey], AREAS_WITHOUT_OUTLINE[ruleKey], OUTSIDE_STATE[ruleKey]].filter(Boolean).length;
+  const ruleCount = [ALIASES[ruleKey], AREAS_WITHOUT_OUTLINE[ruleKey], TOWN_OUTLINES[ruleKey], OUTSIDE_STATE[ruleKey]].filter(Boolean).length;
   if (ruleCount > 1) {
     problems.push(`${where}: more than one rule in area-mapping.config.ts`);
     continue;
@@ -144,12 +164,12 @@ for (const unit of sheet.units) {
     resolutions.set(unit.id, { kind: "outside", note: OUTSIDE_STATE[ruleKey] });
     continue;
   }
-  const area = AREAS_WITHOUT_OUTLINE[ruleKey];
+  const area = AREAS_WITHOUT_OUTLINE[ruleKey] ?? TOWN_OUTLINES[ruleKey];
   if (area) {
     usedRules.add(ruleKey);
     const district = districtByName.get(area.district);
     if (!district) problems.push(`${where}: unknown district "${area.district}"`);
-    else resolutions.set(unit.id, { kind: "area", key: area.key, name: area.name, district, note: area.note });
+    else resolutions.set(unit.id, { kind: "area", key: area.key, name: area.name, district, note: area.note, town: !!TOWN_OUTLINES[ruleKey] });
     continue;
   }
   const alias = ALIASES[ruleKey];
@@ -188,8 +208,39 @@ for (const unit of sheet.units) {
   else if (!moved && allowed) problems.push(`row ${unit.sourceRow} (${ruleKey}): listed in MOVED_BY_OUTLINE but not moved`);
 }
 for (const key of MOVED_BY_OUTLINE) if (!sheet.units.some((u) => `${territoryLabel.get(u.salesTerritoryId)}|${u.blockLabel.trim()}` === key)) problems.push(`MOVED_BY_OUTLINE "${key}" matches no sheet row`);
-for (const key of [...Object.keys(ALIASES), ...Object.keys(AREAS_WITHOUT_OUTLINE), ...Object.keys(OUTSIDE_STATE)]) {
+for (const key of [...Object.keys(ALIASES), ...Object.keys(AREAS_WITHOUT_OUTLINE), ...Object.keys(TOWN_OUTLINES), ...Object.keys(OUTSIDE_STATE)]) {
   if (!usedRules.has(key)) problems.push(`area-mapping.config.ts rule "${key}" matches no sheet row`);
+}
+
+// Town outlines (TOWN_OUTLINES): the town's OpenStreetMap outline clipped to the block it lies in, and cut out of that
+// block, so the two tile the map without overlapping. Both edges are real outlines; nothing is invented.
+const townPolygons = new Map<string, GeoPolygon[]>();
+const townCutNotes = new Map<number, string>();
+for (const [ruleKey, town] of Object.entries(TOWN_OUTLINES)) {
+  const ring = townWays.get(town.osmWay);
+  const district = districtByName.get(town.district);
+  const within = osmBlocks.filter((b) => b.districtCode === district?.code && matchKey(b.name) === matchKey(town.within));
+  if (!ring) {
+    problems.push(`${ruleKey}: OpenStreetMap way ${town.osmWay} is not in data/raw/osm (run npm run data:fetch-osm)`);
+    continue;
+  }
+  if (within.length !== 1 || !within[0].complete) {
+    problems.push(`${ruleKey}: ${within.length === 1 ? "an incomplete" : within.length === 0 ? "no" : within.length} outline(s) named "${town.within}" in ${town.district}`);
+    continue;
+  }
+  const block = within[0];
+  if (block.polygons.some((p) => p.holes.length > 0)) {
+    problems.push(`${ruleKey}: ${block.name} has holes; cutting a town out of it is not supported`);
+    continue;
+  }
+  const inside = block.polygons.flatMap((p) => intersectRings(ring, p.outer)).map((outer) => ({ outer, holes: [] }));
+  if (inside.length === 0) {
+    problems.push(`${ruleKey}: the town outline does not overlap ${block.name}`);
+    continue;
+  }
+  townPolygons.set(town.key, inside);
+  block.polygons = block.polygons.flatMap((p) => subtractRing(p, ring));
+  townCutNotes.set(block.relationId, `${town.name} is cut out of this outline and shown as its own place`);
 }
 if (problems.length > 0) {
   console.error(`The sheet could not be mapped completely (${problems.length} problem(s)):`);
@@ -209,7 +260,7 @@ if (problems.length > 0) {
 const nameFixes = new Map<string, string>();
 /** territory → tidy name → canonical name (sheet-clean.ts) */
 const canonical = buildCanonical(
-  sheet.units.flatMap((unit) => unit.slots.flatMap((slot) => slot.names.map((raw) => ({ territory: territoryLabel.get(unit.salesTerritoryId)!, raw })))),
+  sheet.units.flatMap((unit) => [...unit.slots, ...(unit.managers ?? [])].flatMap((slot) => slot.names.map((raw) => ({ territory: territoryLabel.get(unit.salesTerritoryId)!, raw })))),
 );
 function cleanName(raw: string, territory: string): string {
   const tidy = tidyName(raw);
@@ -227,7 +278,8 @@ interface Person {
 }
 function peopleOf(unit: (typeof sheet.units)[number], territory: string): Person[] {
   const out: Person[] = [];
-  for (const slot of unit.slots) {
+  // The working team first, then the managers (role keys from MANAGER_ROLES), each slot as the sheet writes it.
+  for (const slot of [...unit.slots, ...(unit.managers ?? [])]) {
     if (slot.status === "vacant") {
       out.push({ role: slot.role, slot: slot.slot, name: null, vacant: true });
       continue;
@@ -247,13 +299,17 @@ interface MapUnit {
   lgdCode: number;
   district: OsmDistrict;
   block: OsmBlock | null;
+  /** For a town (TOWN_OUTLINES): its outline, clipped to its block. */
+  townPolygons: GeoPolygon[] | null;
   noGeometryReason: string | null;
-  /** For an area without an outline: its key in AREAS_WITHOUT_OUTLINE. */
+  /** For an area (AREAS_WITHOUT_OUTLINE or TOWN_OUTLINES): its key there. */
   areaKey: string | null;
   mappingNotes: string[];
   rows: Array<{ unitId: string; sourceRow: number; blockLabel: string; territory: string; people: Person[] }>;
 }
 const units = new Map<string, MapUnit>();
+/** Each sheet row's cleaned people, for the cross-checks against the summary sheets. */
+const peopleByUnit = new Map<string, Person[]>();
 const outside: Array<{ sourceRow: number; territory: string; label: string; note: string }> = [];
 const cleanLabel = (label: string) => label.replaceAll("–", "-").replace(/\s+/g, " ").trim();
 let areaSeq = 0;
@@ -277,21 +333,24 @@ for (const unit of sheet.units) {
       lgdCode: lgd?.lgdCode ?? 0,
       district: districtByCode.get(resolution.block.districtCode)!,
       block: resolution.block,
+      townPolygons: null,
       noGeometryReason: null,
       areaKey: null,
-      mappingNotes: [],
+      mappingNotes: townCutNotes.has(resolution.block.relationId) ? [townCutNotes.get(resolution.block.relationId)!] : [],
       rows: [],
     });
   } else {
     key = `area:${resolution.key}`;
     if (!areaIds.has(key)) areaIds.set(key, `GU-${++areaSeq}`);
+    const town = resolution.town ? townPolygons.get(resolution.key)! : null;
     make = () => ({
       id: areaIds.get(key)!,
       name: resolution.name,
       lgdCode: 0,
       district: resolution.district,
       block: null,
-      noGeometryReason: `No outline: ${resolution.note}.`,
+      townPolygons: town,
+      noGeometryReason: town ? null : `No outline: ${resolution.note}.`,
       areaKey: resolution.key,
       mappingNotes: [],
       rows: [],
@@ -299,10 +358,11 @@ for (const unit of sheet.units) {
   }
   const target = units.get(key) ?? make();
   units.set(key, target);
-  // An area's note is already its "no outline" reason; only an outline's mapping rule is a separate map note.
-  const note = resolution.kind === "outline" ? resolution.note : null;
+  // An area's note is already its "no outline" reason; an outline's mapping rule, or a town's, is a separate map note.
+  const note = resolution.kind === "outline" ? resolution.note : resolution.town ? resolution.note : null;
   if (note && !target.mappingNotes.includes(note)) target.mappingNotes.push(note);
   target.rows.push({ unitId: unit.id, sourceRow: unit.sourceRow, blockLabel: cleanLabel(unit.blockLabel), territory, people: peopleOf(unit, territory) });
+  peopleByUnit.set(unit.id, target.rows.at(-1)!.people);
 }
 
 /** The LGD block for an outline the workspace build did not link: same district and the same name key. */
@@ -358,20 +418,25 @@ function encode(featureId: string, polygons: GeoPolygon[]): Encoded {
 const districtFeature = (d: OsmDistrict) => lgdDistrictByName.get(d.name)!;
 const encodedDistricts = new Map(districts.map((d) => [d.name, encode(districtFeature(d).id, d.polygons)]));
 const encodedUnits = new Map<string, Encoded>();
-for (const unit of units.values()) if (unit.block) encodedUnits.set(unit.id, encode(unit.id, unit.block.polygons));
+for (const unit of units.values()) {
+  const polygons = unit.block?.polygons ?? unit.townPolygons;
+  if (polygons) encodedUnits.set(unit.id, encode(unit.id, polygons));
+}
 
 // ------------------------------------------------------------------- output --
 const sortedUnits = [...units.values()].sort((a, b) => a.district.name.localeCompare(b.district.name) || a.name.localeCompare(b.name));
-const namedCount = (rows: MapUnit["rows"]) => rows.reduce((n, r) => n + r.people.filter((p) => !p.vacant).length, 0);
-const staffOf = (rows: MapUnit["rows"]) => new Set(rows.flatMap((r) => r.people.filter((p) => p.name).map((p) => p.name!.toLowerCase()))).size;
-const vacanciesOf = (rows: MapUnit["rows"]) => rows.reduce((n, r) => n + r.people.filter((p) => p.vacant).length, 0);
+// Headcounts are the working team only (ASM, Primary, Secondary, DSO); managers are listed, never counted.
+const namedCount = (rows: MapUnit["rows"]) => rows.reduce((n, r) => n + r.people.filter((p) => !p.vacant && isWorkRole(p.role)).length, 0);
+const namesOf = (rows: MapUnit["rows"], keep: (role: string) => boolean) => new Set(rows.flatMap((r) => r.people.filter((p) => p.name && keep(p.role)).map((p) => p.name!.toLowerCase())));
+const staffOf = (rows: MapUnit["rows"]) => namesOf(rows, isWorkRole).size;
+const vacanciesOf = (rows: MapUnit["rows"]) => rows.reduce((n, r) => n + r.people.filter((p) => p.vacant && isWorkRole(p.role)).length, 0);
 
 const outBlocks = sortedUnits.map((unit) => {
   const sheetRows = unit.rows.map((r) => `row ${r.sourceRow}`).join(", ");
   const reason =
     unit.rows.length === 1
-      ? `From the area-mapping sheet (${sheetRows}).`
-      : `From the area-mapping sheet: ${unit.rows.length} rows list this place (${sheetRows}); each is shown as its own team.`;
+      ? `From the team sheet (${sheetRows}).`
+      : `From the team sheet: ${unit.rows.length} rows list this place (${sheetRows}); each is shown as its own team.`;
   return {
     id: unit.id,
     name: unit.name,
@@ -389,10 +454,11 @@ const outBlocks = sortedUnits.map((unit) => {
     roleCounts: Object.fromEntries(
       ["ASM", "PRIMARY", "SECONDARY", "DSO"].map((role) => [role, new Set(unit.rows.flatMap((r) => r.people.filter((p) => p.name && p.role === role).map((p) => p.name!.toLowerCase()))).size]),
     ) as Record<"ASM" | "PRIMARY" | "SECONDARY" | "DSO", number>,
-    fieldStaff: new Set(unit.rows.flatMap((r) => r.people.filter((p) => p.name && p.role !== "ASM").map((p) => p.name!.toLowerCase()))).size,
+    fieldStaff: namesOf(unit.rows, (role) => isWorkRole(role) && role !== "ASM").size,
     vacancies: vacanciesOf(unit.rows),
     records: unit.rows.map((r) => ({
       unitId: r.unitId,
+      sourceRow: r.sourceRow,
       blockLabel: r.blockLabel,
       territory: r.territory,
       people: r.people,
@@ -413,10 +479,10 @@ const outDistricts = districts
       name: d.name,
       lgdCode: d.code,
       state: represented.length > 0 ? ("represented" as const) : ("unresolved" as const),
-      reason: mine.length ? `${mine.length} ${mine.length === 1 ? "place" : "places"} from the area-mapping sheet.` : "The area-mapping sheet lists no place in this district.",
+      reason: mine.length ? `${mine.length} ${mine.length === 1 ? "place" : "places"} from the team sheet.` : "The team sheet lists no place in this district.",
       blockCount: mine.length,
-      staff: new Set(rows.flatMap((r) => r.people.filter((p) => p.name).map((p) => p.name!.toLowerCase()))).size,
-      vacancies: rows.reduce((n, r) => n + r.people.filter((p) => p.vacant).length, 0),
+      staff: new Set(rows.flatMap((r) => r.people.filter((p) => p.name && isWorkRole(p.role)).map((p) => p.name!.toLowerCase()))).size,
+      vacancies: rows.reduce((n, r) => n + r.people.filter((p) => p.vacant && isWorkRole(p.role)).length, 0),
       representedBlockCount: represented.length,
       drawnBlockCount: mine.filter((b) => b.geometry).length,
       geometry: encodedDistricts.get(d.name)!.summary,
@@ -434,7 +500,7 @@ const globeLayer = {
   meta: {
     datasetId: DATASET_ID,
     kind: GLOBE_LAYER_KIND,
-    title: "District and block outlines for the places in the area-mapping sheet (OpenStreetMap, community-sourced)",
+    title: "District and block outlines for the places in the team sheet (OpenStreetMap, community-sourced)",
     source: "OpenStreetMap via the public Overpass API (admin_level 5 and 6 boundary relations)",
     licence: "Open Database Licence (ODbL) 1.0",
     attribution: "© OpenStreetMap contributors",
@@ -457,7 +523,8 @@ const stateBbox: [number, number, number, number] = [
   Math.max(...boxes.map((b) => b[2])),
   Math.max(...boxes.map((b) => b[3])),
 ];
-const people = new Set(outBlocks.flatMap((b) => b.records.flatMap((r) => r.people.filter((p) => p.name).map((p) => p.name!.toLowerCase()))));
+const people = new Set(outBlocks.flatMap((b) => b.records.flatMap((r) => r.people.filter((p) => p.name && isWorkRole(p.role)).map((p) => p.name!.toLowerCase()))));
+const managers = new Set(outBlocks.flatMap((b) => b.records.flatMap((r) => r.people.filter((p) => p.name && isManager(p.role)).map((p) => p.name!.toLowerCase()))));
 const counts = {
   districts: outDistricts.length,
   districtsDrawn: outDistricts.length,
@@ -478,7 +545,7 @@ const counts = {
 function spreadOf(blocks: typeof outBlocks): number[] {
   const places = new Map<string, number>();
   for (const b of blocks) {
-    const here = new Set(b.records.flatMap((r) => r.people.filter((p) => p.name && p.role !== "ASM").map((p) => p.name!.toLowerCase())));
+    const here = new Set(b.records.flatMap((r) => r.people.filter((p) => p.name && isWorkRole(p.role) && p.role !== "ASM").map((p) => p.name!.toLowerCase())));
     for (const name of here) places.set(name, (places.get(name) ?? 0) + 1);
   }
   const out: number[] = [];
@@ -491,7 +558,7 @@ const manifest = {
     schema: 2,
     generatedAt: new Date().toISOString(),
     inputs: {
-      "AREA MAPPING.xlsx": { sha256: workbookSha, kind: "area-mapping-sheet" },
+      [workbookSpec.file]: { sha256: workbookSha, kind: "area-mapping-sheet" },
       ...Object.fromEntries(Object.entries(rawSha).map(([file, sha]) => [`osm/${file}`, { sha256: sha }])),
       [GLOBE_LAYER_FILE]: { sha256: createHash("sha256").update(layerBytes).digest("hex"), datasetId: DATASET_ID, kind: GLOBE_LAYER_KIND, shapes: shapes.length },
     },
@@ -502,11 +569,11 @@ const manifest = {
     snapshots: globeLayer.meta.snapshots,
     status: STATUS,
     colourRule: {
-      district: "blue: the sheet lists at least one place in the district",
-      block: "orange: a place from the sheet, with its team",
+      district: "blue: the team sheet lists at least one place in the district",
+      block: "orange: a place from the team sheet, with its team",
     },
     counts,
-    sheet: { rows: sheet.units.length, mappedRows: sheet.units.length - outside.length, staff: people.size, spread: spreadOf(outBlocks) },
+    sheet: { rows: sheet.units.length, mappedRows: sheet.units.length - outside.length, staff: people.size, managers: managers.size, spread: spreadOf(outBlocks) },
   },
   state: {
     id: "WB",
@@ -523,9 +590,12 @@ const manifest = {
 // ------------------------------------------------------------------- report --
 const byRule = { automatic: 0, alias: 0 };
 for (const r of resolutions.values()) if (r.kind === "outline") byRule[r.rule]++;
-console.log(`Sheet: ${sheet.units.length} rows, ${people.size} distinct people.`);
+console.log(`Sheet: ${workbookSpec.file} ("${sheet.sheetName}", ${sheet.layout} layout), ${sheet.units.length} rows, ${people.size} distinct people in the working team, ${managers.size} managers.`);
 console.log(`  ${byRule.automatic} rows matched an outline by name, ${byRule.alias} by a reviewed alias,`);
-console.log(`  ${[...resolutions.values()].filter((r) => r.kind === "area").length} rows are areas without an outline, ${outside.length} outside West Bengal.`);
+console.log(
+  `  ${[...resolutions.values()].filter((r) => r.kind === "area" && !r.town).length} rows are areas without an outline, ` +
+    `${[...resolutions.values()].filter((r) => r.kind === "area" && r.town).length} towns drawn from their OpenStreetMap outline, ${outside.length} outside West Bengal.`,
+);
 console.log(`Map: ${counts.districts} districts, ${counts.blocks} places (${counts.blocksDrawn} with an outline, ${counts.blocks - counts.blocksDrawn} without).`);
 for (const d of outDistricts) console.log(`  ${d.name.padEnd(20)} ${String(d.blockCount).padStart(3)} places, ${d.drawnBlockCount} drawn`);
 const multi = outBlocks.filter((b) => b.records.length > 1);
@@ -540,6 +610,56 @@ console.log(`People per place: ${[...staffBins].sort((a, b) => a[0] - b[0]).map(
 console.log(`People per district: ${outDistricts.map((d) => `${d.name} ${d.staff}/${d.blockCount}`).join(", ")}`);
 const unmatchedOutlines = osmBlocks.filter((b) => ![...units.values()].some((u) => u.block?.relationId === b.relationId) && districtByCode.has(b.districtCode));
 console.log(`Map blocks the sheet does not list (drawn as district background only): ${unmatchedOutlines.map((b) => `${b.name} (${districtByCode.get(b.districtCode)!.name})`).join(", ") || "none"}`);
+
+// ---------------------------------------------------------- cross-checks --
+// The designation workbook's summary sheets against its block sheet. Printed, never fatal: the block sheet is the truth.
+if (sheet.layout === "designation") {
+  const notes: string[] = [];
+  // Every row's people, outside West Bengal too (the summary sheets list those rows as well).
+  const rowPeople = new Map(sheet.units.map((u) => [u.id, peopleByUnit.get(u.id) ?? peopleOf(u, territoryLabel.get(u.salesTerritoryId)!)]));
+  // 1. Each row's own "No. of Team Members in Block" against its filled cells, as the sheet counts them: every name
+  //    and every "Vacant", managers included, a person listed in two posts counted twice.
+  for (const unit of sheet.units) {
+    const declared = sheet.memberCounts[unit.id];
+    if (declared === undefined) continue;
+    const counted = rowPeople.get(unit.id)!.length;
+    if (declared !== counted) notes.push(`row ${unit.sourceRow} ${territoryLabel.get(unit.salesTerritoryId)} / ${unit.blockLabel.trim()}: the sheet says ${declared} team members, the row has ${counted} filled posts`);
+  }
+  // 2. "Person wise Mapping": each person's blocks in a district against the blocks the block sheet lists them in.
+  const blocksOf = new Map<string, Set<string>>();
+  for (const unit of sheet.units) {
+    const territory = territoryLabel.get(unit.salesTerritoryId)!;
+    for (const p of rowPeople.get(unit.id)!) {
+      if (!p.name) continue;
+      const key = `${territory.toLowerCase()}|${p.name.toLowerCase()}`;
+      blocksOf.set(key, (blocksOf.get(key) ?? new Set()).add(matchKey(unit.blockLabel)));
+    }
+  }
+  const listed = new Map<string, Set<string>>();
+  for (const row of sheet.personRows) {
+    const name = cleanName(row.name, row.territory);
+    const key = `${row.territory.trim().toLowerCase()}|${name.toLowerCase()}`;
+    const want = listed.get(key) ?? new Set<string>();
+    for (const b of row.blocks) want.add(matchKey(b));
+    listed.set(key, want);
+    if (row.blockCount && row.blockCount !== row.blocks.length) notes.push(`Person wise row ${row.sourceRow} (${row.name}): count ${row.blockCount}, ${row.blocks.length} blocks named`);
+  }
+  for (const [key, want] of listed) {
+    const got = blocksOf.get(key) ?? new Set<string>();
+    const missing = [...want].filter((b) => !got.has(b));
+    const extra = [...got].filter((b) => !want.has(b));
+    if (missing.length || extra.length) notes.push(`Person wise ${key}: ${missing.length ? `${missing.length} block(s) not in the block sheet` : ""}${missing.length && extra.length ? "; " : ""}${extra.length ? `${extra.length} block sheet block(s) not listed` : ""}`);
+  }
+  for (const key of blocksOf.keys()) if (sheet.personRows.length && !listed.has(key)) notes.push(`Person wise has no row for ${key}`);
+  // 3. "District wise Mapping": blocks per district.
+  for (const row of sheet.districtRows) {
+    const t = sheet.salesTerritories.find((x) => x.label.trim().toLowerCase() === row.territory.trim().toLowerCase());
+    if (!t) notes.push(`District wise row ${row.sourceRow}: "${row.territory}" is not in the block sheet`);
+    else if (t.unitIds.length !== row.blocks) notes.push(`District wise ${row.territory}: ${row.blocks} blocks, the block sheet lists ${t.unitIds.length}`);
+  }
+  console.log(`Cross-checks against the summary sheets: ${notes.length ? `${notes.length} difference(s)` : "they agree with the block sheet"}.`);
+  for (const n of notes) console.log(`  - ${n}`);
+}
 
 if (!CHECK_ONLY) {
   await writeFile(path.join(GENERATED, GLOBE_LAYER_FILE), layerBytes);

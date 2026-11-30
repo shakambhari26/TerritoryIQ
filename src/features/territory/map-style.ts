@@ -4,7 +4,7 @@
  * the same specs, so a swatch can never drift from what the map draws.
  *
  * Rules the palette follows:
- *   - A light, neutral geographic canvas; white block strokes and slate district outlines keep every boundary
+ *   - A light, cool geographic canvas (the globe's blue-white family); white block strokes and slate district outlines keep every boundary
  *     readable, and dark labels carry a light halo. Blue is the selection, teal is "allocated", amber is conflicting
  *     data, and orange is reserved for representative pins, so none of them means anything else.
  *   - Colour is never the only cue: every state that is not plainly "has data"
@@ -14,16 +14,8 @@
  *     all (dotted, no outline). Neither is ever drawn as "unallocated".
  */
 
-import { ALLOCATION_STATES, ALLOCATION_STATE_LABEL, type AllocationState } from "./types.ts";
-import { GEO_QUALITIES, GEO_QUALITY_LABEL, type GeoQuality } from "./quality.ts";
-
-export type MapLayerMode = "boundaries" | "allocation" | "quality";
-
-export const MAP_LAYERS: ReadonlyArray<{ value: MapLayerMode; label: string; hint: string }> = [
-  { value: "boundaries", label: "Boundaries", hint: "Outlines and names only" },
-  { value: "allocation", label: "Allocation status", hint: "Who covers each block" },
-  { value: "quality", label: "Data quality", hint: "How well each block is tied to the workbook" },
-];
+import { NOT_IN_SHEET } from "../globe/staffing.ts";
+import { BAND_RANGE, BAND_WORDS, STAFF_BANDS, type StaffBand } from "./people.ts";
 
 /** The selection (primary blue), the representative pin (orange) and the faint teal lift around the state. */
 export const SELECTED = "#2563EB";
@@ -31,34 +23,34 @@ export const MARKER = "#EA580C";
 export const TEAL = "#0F8B78";
 
 export const MAP_COLOR = {
-  /** Warm off-white. The map is a flat sheet: no image, no gradient, no request. */
-  canvas: "#f0eee8",
+  /** Cool blue-white, the same family as the globe's stage, so the two maps read as one app. */
+  canvas: "#e8f0f9",
   /** Orientation only, and off until asked for. Quiet even when on, so the outlines stay the first thing the eye finds. */
-  graticule: "rgba(107, 101, 88, 0.22)",
-  graticuleText: "#7a7466",
-  /** Warm paper steps, cycled over districts so neighbours read as separate regions without colour. */
-  districtTints: ["#ebe8e0", "#e8e5dc", "#edeae3", "#e9e6de"],
-  districtContext: "#eae7e0",
-  /** Thin, muted warm grey: boundaries stay visible and understated. */
-  districtLine: "#b4ae9f",
-  districtLineStrong: "#6d675a",
-  blockFill: "#f6f5f0",
+  graticule: "rgba(71, 95, 130, 0.2)",
+  graticuleText: "#5f7390",
+  /** Cool paper steps, cycled over districts so neighbours read as separate regions without colour. */
+  districtTints: ["#f5f8fc", "#eef3fa", "#f7f9fd", "#f1f5fb"],
+  districtContext: "#eef3f9",
+  /** Thin, muted slate: boundaries stay visible and understated. */
+  districtLine: "#9fb1c8",
+  districtLineStrong: "#475a78",
+  blockFill: "#fbfcfe",
   /** Block outlines on the boundaries layer, where the fill is almost white. */
-  blockLine: "#cdc8bb",
+  blockLine: "#cad6e5",
   /** Block outlines on a status fill (allocation, data quality): white, so each block reads as its own cell. */
   blockLineOnFill: "#ffffff",
-  ink: "#1c2433",
-  inkSoft: "#5d5b54",
+  ink: "#172b4d",
+  inkSoft: "#4a5b74",
   /** The light halo behind every name and dot. */
-  halo: "#f8f7f3",
-  leader: "#8a857a",
+  halo: "#f7faff",
+  leader: "#8394ab",
   selectedCasing: "#ffffff",
   selected: SELECTED,
   selectedGlow: "rgba(37, 99, 235, 0.07)",
 } as const;
 
-/** The canvas is flat: kept as a name so the map and its tests share one definition. */
-export const MAP_BACKDROP = "none";
+/** A soft light falling on the sheet, like the globe's stage. CSS only: no image and no request. */
+export const MAP_BACKDROP = "radial-gradient(ellipse at 50% 42%, #f8fbff 0%, #eaf1fa 58%, #dce7f4 100%)";
 
 /** Pin colours. Orange marks a representative; the white ring and core keep it legible on every fill. */
 export const PIN_COLOR = {
@@ -79,9 +71,9 @@ export const PIN_COLOR = {
  */
 export const CLUSTER_COLOR = {
   face: "#ffffff",
-  back: "#f1efe9",
-  backEdge: "#c9c4b8",
-  edge: "#6f6b61",
+  back: "#eef3f9",
+  backEdge: "#c5d2e1",
+  edge: "#64748b",
   edgeActive: "#1c2433",
   ink: "#1c2433",
   glow: "rgba(28, 36, 51, 0.28)",
@@ -101,10 +93,10 @@ export interface PatternSpec {
 }
 
 export const PATTERNS = {
-  missing: { id: "pat-missing", kind: "diagonal", base: "#ece9e1", ink: "#b3ad9f", size: 6, weight: 1.2 },
+  missing: { id: "pat-missing", kind: "diagonal", base: "#e9eef5", ink: "#a6b4c7", size: 6, weight: 1.2 },
   conflicting: { id: "pat-conflicting", kind: "cross", base: "#fbefd9", ink: "#d99a3a", size: 7, weight: 1.2 },
   variant: { id: "pat-variant", kind: "vertical", base: "#f6f0d6", ink: "#b99a35", size: 6, weight: 1.2 },
-  gap: { id: "pat-gap", kind: "dots", base: "#f5f3ee", ink: "#c3bdaf", size: 8, weight: 1 },
+  gap: { id: "pat-gap", kind: "dots", base: "#f3f6fa", ink: "#b5c2d3", size: 8, weight: 1 },
 } as const satisfies Record<string, PatternSpec>;
 
 export const patternUrl = (spec: PatternSpec): string => `url(#${spec.id})`;
@@ -126,36 +118,6 @@ export function patternSwatch(spec: PatternSpec): string {
 
 // ----------------------------------------------------------------- fills ----
 
-export const ALLOCATION_FILL: Readonly<Record<AllocationState, string>> = {
-  allocated: "#9bcdb9",
-  confirmed_unallocated: "#a6bde6",
-  missing: patternUrl(PATTERNS.missing),
-  conflicting: patternUrl(PATTERNS.conflicting),
-};
-
-export const QUALITY_FILL: Readonly<Record<GeoQuality, string>> = {
-  reviewed: "#8e9ddb",
-  provisional: "#c6cfee",
-  contested: patternUrl(PATTERNS.conflicting),
-  variant: patternUrl(PATTERNS.variant),
-  unlisted: patternUrl(PATTERNS.missing),
-};
-
-export const ALLOCATION_SWATCH: Readonly<Record<AllocationState, string>> = {
-  allocated: ALLOCATION_FILL.allocated,
-  confirmed_unallocated: ALLOCATION_FILL.confirmed_unallocated,
-  missing: patternSwatch(PATTERNS.missing),
-  conflicting: patternSwatch(PATTERNS.conflicting),
-};
-
-const QUALITY_SWATCH: Readonly<Record<GeoQuality, string>> = {
-  reviewed: QUALITY_FILL.reviewed,
-  provisional: QUALITY_FILL.provisional,
-  contested: patternSwatch(PATTERNS.conflicting),
-  variant: patternSwatch(PATTERNS.variant),
-  unlisted: patternSwatch(PATTERNS.missing),
-};
-
 // --------------------------------------------------------------- legends ----
 
 export interface LegendItem {
@@ -169,27 +131,28 @@ export interface LegendItem {
 
 const GAP_ITEM: LegendItem = {
   key: "gap",
-  label: "No outline available",
+  label: "No outline on the map",
   swatch: patternSwatch(PATTERNS.gap),
-  title: "Part of the district with no block outline in the data. This is missing geography, not an unallocated area.",
+  title: "Part of the district with no outline in the data. It is missing geography, not an empty area: its people are still listed.",
 };
 
-export function legendItems(mode: MapLayerMode): LegendItem[] {
-  if (mode === "allocation") {
-    return [
-      ...ALLOCATION_STATES.map((state) => ({ key: state, label: ALLOCATION_STATE_LABEL[state], swatch: ALLOCATION_SWATCH[state] })),
-      GAP_ITEM,
-    ];
-  }
-  if (mode === "quality") {
-    return [
-      ...GEO_QUALITIES.map((quality) => ({ key: quality, label: GEO_QUALITY_LABEL[quality], swatch: QUALITY_SWATCH[quality] })),
-      GAP_ITEM,
-    ];
-  }
+/**
+ * A place's fill: the Globe's colour for its number of people (features/globe/staffing.ts), slightly see-through so the
+ * names on it stay readable. A place with nobody listed is the Globe's grey.
+ */
+export function placeFill(band: StaffBand | null): string {
+  return `${band ? band.colour : NOT_IN_SHEET}c7`;
+}
+
+/** The key: the Globe's four colours with the same words, then the places the map cannot draw. */
+export function legendItems(): LegendItem[] {
   return [
-    { key: "district", label: "District", swatch: MAP_COLOR.districtTints[0] },
-    { key: "block", label: "Block outline (provisional)", swatch: MAP_COLOR.blockFill },
+    ...STAFF_BANDS.map((band) => ({
+      key: band.key,
+      label: `${BAND_WORDS[band.key]} · ${BAND_RANGE[band.key]}`,
+      swatch: placeFill(band),
+      title: `Places where ${BAND_RANGE[band.key]} work, the same colour as on the Globe.`,
+    })),
     GAP_ITEM,
   ];
 }

@@ -1,5 +1,7 @@
 /**
- * How each row of `AREA MAPPING.xlsx` lands on the globe. Read by scripts/globe/build-area-map.mts.
+ * How each row of the team sheet lands on the globe. Read by scripts/globe/build-area-map.mts. The team sheet is
+ * `District_Person_Designation_Block_Mapping.xlsx` (its block-by-block "Dump" sheet; since 2026-11-25), which lists the
+ * same 358 rows as the earlier `AREA MAPPING.xlsx`, so these rules serve both.
  *
  * The sheet is the single source of truth for who works where. This file only says WHERE on the map each sheet row
  * belongs; it never adds, drops or changes a person. Every rule here is explicit so it can be reviewed line by line.
@@ -15,7 +17,8 @@
  *                          exactly as the sheet writes them.
  *   4. AREAS_WITHOUT_OUTLINE  Municipal areas and newer blocks for which OpenStreetMap has no boundary. They are placed
  *                          in their district with their full team and shown as "no outline": no shape is invented.
- *   5. OUTSIDE_STATE       Rows that are not in West Bengal at all (Jharkhand-W). Left out of the globe and all counts.
+ *   4b. TOWN_OUTLINES      Towns placed like an area, but drawn from OpenStreetMap's town outline (Siliguri).
+ *   5. OUTSIDE_STATE      Rows that are not in West Bengal at all (Jharkhand-W). Left out of the globe and all counts.
  *
  * The build fails if any sheet row is not resolved by exactly one of these rules.
  *
@@ -193,14 +196,49 @@ export const AREAS_WITHOUT_OUTLINE: Readonly<Record<string, AreaWithoutOutline>>
   "South 24 PGS|BOROUGH 12": municipal("kmc-borough-12", "Kolkata Borough 12", "South 24 Parganas"),
   "South 24 PGS|Behala municipality": municipal("behala", "Behala", "South 24 Parganas"),
   "Hooghly|Chandanagar": municipal("chandannagar", "Chandannagar", "Hooghly"),
-  "Darjeeling|Siliguri": municipal("siliguri", "Siliguri", "Darjeeling"),
   "Jalpaiguri|Banarhat": { key: "banarhat", name: "Banarhat", district: "Jalpaiguri", note: "newer block (carved from Dhupguri): OpenStreetMap has no boundary for it yet" },
   "Jalpaiguri|Kranti": { key: "kranti", name: "Kranti", district: "Jalpaiguri", note: "newer block (carved from Mal): OpenStreetMap has no boundary for it yet" },
+};
+
+/**
+ * A town the sheet lists as its own place, whose outline OpenStreetMap has as a town area (a closed way, fetched by
+ * `npm run data:fetch-osm` into data/raw/osm/places-geom-01.json) rather than as a block. It is placed like an area
+ * (same place ID, same district rule), but drawn: its outline is clipped to the block outline it lies in (`within`, in
+ * `district`) and cut out of that block, so the two tile without overlapping. Both edges are real OpenStreetMap
+ * outlines; nothing is invented. The part of the town outside `within` is not drawn, because the sheet places the town
+ * in `district` only.
+ */
+export interface TownOutline extends AreaWithoutOutline {
+  /** The OpenStreetMap way that outlines the town. */
+  osmWay: number;
+  /** The OpenStreetMap block (in `district`) the town is drawn inside and cut out of. */
+  within: string;
+}
+
+export const TOWN_OUTLINES: Readonly<Record<string, TownOutline>> = {
+  "Darjeeling|Siliguri": {
+    key: "siliguri",
+    name: "Siliguri",
+    district: "Darjeeling",
+    osmWay: 22826546,
+    within: "Matigara block",
+    note: "Siliguri town outline from OpenStreetMap, cut out of Matigara block; only its Darjeeling part is drawn, because the sheet lists Siliguri under Darjeeling (the town also reaches into Jalpaiguri district)",
+  },
 };
 
 /** Rows that are not in West Bengal. Reported by the build; nothing is drawn for them. */
 export const OUTSIDE_STATE: Readonly<Record<string, string>> = {
   "WEST BURDWAN|Jharkhand-W": "a territory in Jharkhand state, outside West Bengal",
+};
+
+/**
+ * One person written two ways in DIFFERENT sales territories, confirmed by the user (2026-11-25). The automatic name
+ * cleaning never merges across territories (namesakes stay apart), so every such merge is listed here. Keyed by the
+ * tidied name (Title Case).
+ */
+export const PERSON_NAME_FIXES: Readonly<Record<string, string>> = {
+  // GM: "KOUSHIK SEN" for Burdwan, Bankura and Purulia; "KAUSHIK SEN" for Howrah and Hooghly. One person.
+  "Kaushik Sen": "Koushik Sen",
 };
 
 /**

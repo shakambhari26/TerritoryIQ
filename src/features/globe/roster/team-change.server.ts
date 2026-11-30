@@ -1,4 +1,5 @@
 import type { ServerManifest, ServerRecord } from "../server-types.ts";
+import { isManager, ROLE_NAME } from "../staffing.ts";
 import { KIND_INFO, reasonLabel, type TeamChangeRequest } from "../team-change.ts";
 
 /**
@@ -23,7 +24,7 @@ const tidy = (name: string) => {
     : clean;
 };
 
-const ROLE_WORD: Record<string, string> = { ASM: "Area Sales Manager", PRIMARY: "Primary Sales Officer", SECONDARY: "Secondary Sales Officer", DSO: "Distributor Sales Officer" };
+const ROLE_WORD: Record<string, string> = ROLE_NAME;
 
 /** Everyone in the team: name (as written), roles and places. */
 export function teamDirectory(roster: Roster): Map<string, { name: string; roles: Set<string>; places: Set<string> }> {
@@ -112,7 +113,8 @@ export function applyTeamChange(
     const name = person.name;
     // Who covers a post someone stops holding.
     const leaveBehind = (id: string, role: string) => {
-      if (change.cover === "vacant") vacate(roster, id, role);
+      // A manager's post is not a field post: it is never left as a vacancy in a place (vacancies mean "hire here").
+      if (change.cover === "vacant" && !isManager(role)) vacate(roster, id, role);
       else if (change.cover === "handover" && handover) place(roster, id, role, handover.name);
     };
     const coverWords = change.cover === "vacant" ? "left vacant" : change.cover === "handover" && handover ? `handed over to ${handover.name}` : "removed";

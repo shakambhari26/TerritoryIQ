@@ -5,6 +5,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser, type Page } from "playwright-core";
+import type { ServerManifest } from "../../src/features/globe/server-types.ts";
+import { datasetFromGlobe } from "../../src/features/territory/from-globe.server.ts";
+import type { TerritoryDataset } from "../../src/features/territory/types.ts";
 
 /**
  * Shared helpers for the browser tests. They run the production build
@@ -25,12 +28,16 @@ const BROWSERS = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].filter((p): p is string => !!p);
 
-export const hasBuild = existsSync(path.join(ROOT, ".next", "BUILD_ID")) && existsSync(path.join(ROOT, "data", "generated", "dataset.json"));
+/** The Globe's build. The Workspace and the Overview show the Globe's team, so this is the data file every page needs. */
+export const GLOBE_OVERLAY = path.join(ROOT, "data", "generated", "globe-overlay.json");
+/** The Globe's validated outline file, which both the Globe and the Workspace draw (served at /geo/globe-boundaries.json). */
+export const GLOBE_BOUNDARIES = path.join(ROOT, "data", "generated", "globe-boundaries.json");
+export const hasBuild = existsSync(path.join(ROOT, ".next", "BUILD_ID")) && existsSync(GLOBE_OVERLAY) && existsSync(GLOBE_BOUNDARIES);
 export const browserPath = BROWSERS.find((p) => existsSync(p));
 export const skipReason = !browserPath
   ? "no Chrome or Edge found (set CHROME_PATH)"
   : !hasBuild
-    ? "run `npm run data:build` and `npm run build` first"
+    ? "run `npm run data:build-globe` and `npm run build` first"
     : false;
 
 export interface Server {
@@ -151,5 +158,14 @@ export async function runAxe(page: Page) {
   });
 }
 
-export const dataset = async () =>
-  JSON.parse(await readFile(path.join(ROOT, "data", "generated", "dataset.json"), "utf8")) as import("../../src/features/territory/types.ts").TerritoryDataset;
+/**
+ * The dataset the Workspace and the Overview show: the Globe's build turned into the territory dataset exactly as
+ * dataset.server.ts does it (from-globe.server.ts). This is the base build with no saved team version applied; the
+ * local team store's newest version is a restore of the original sheet, so the server shows the same places, people
+ * and counts. Tests that compare figures read them off the page too, so a different team in force shows as a failure.
+ */
+export const dataset = async (): Promise<TerritoryDataset> =>
+  datasetFromGlobe(JSON.parse(await readFile(GLOBE_OVERLAY, "utf8")) as ServerManifest, null);
+
+/** The Globe's outline file as the Workspace receives it. */
+export const globeLayer = async () => JSON.parse(await readFile(GLOBE_BOUNDARIES, "utf8")) as import("../../src/features/territory/types.ts").BoundaryLayer;

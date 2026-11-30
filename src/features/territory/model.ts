@@ -112,10 +112,13 @@ export function buildModel(dataset: TerritoryDataset, changes: readonly Change[]
     }
   }
 
+  // On the Globe several sheet rows can sit on one place (Khatra-I and Khatra-II on Khatra, say): their people are
+  // combined there, so a shared place is only a conflict for rows the Workspace matched by itself.
+  const sharedPlaceIsConflict = dataset.meta.source?.kind !== "globe-team";
   const unitStates = new Map<string, UnitAllocation>();
   for (const unit of dataset.units) {
     const link = links.get(unit.id)!;
-    const others = link.featureId ? (claimantMap.get(link.featureId) ?? []).filter((id) => id !== unit.id) : [];
+    const others = sharedPlaceIsConflict && link.featureId ? (claimantMap.get(link.featureId) ?? []).filter((id) => id !== unit.id) : [];
     unitStates.set(unit.id, unitAllocation(effective.get(unit.id)!, others, link.featureId));
   }
 

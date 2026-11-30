@@ -13,23 +13,31 @@ import type { DataSource } from "./types";
  *
  * A later layer (dealers, distributors, influencers) writes `meta.source` into its built file under data/generated;
  * listing that file in LAYER_FILES is all it takes to show it here:
- *   meta.source = { kind: "api" | "upload", from: "<plain words>", at: "<ISO time>", fileName?, by?, verify: "<how to check>" }
+ *   meta.source = { kind: "api" | "upload" | "built-in", from: "<plain words>", at: "<ISO time>", fileName?, by?, verify: "<how to check>" }
  *   meta.counts = { total: <number>, ... }   (shown as "<total> <noun>")
  */
 
 const LAYER_FILES: Array<{ id: string; layer: string; file: string; noun: string }> = [
   { id: "dealers", layer: "Dealers", file: "dealers.json", noun: "dealers" },
+  { id: "customers", layer: "Customers", file: "customer-list.json", noun: "customers" },
 ];
 
 const plural = (n: number, one: string, many: string) => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
 
+/** The team sheet the globe data was built from (its file name), as the build recorded it. */
+export function builtSheetName(server: Pick<ServerManifest, "meta">): string {
+  return Object.entries(server.meta.inputs).find(([, input]) => input.kind === "area-mapping-sheet")?.[0] ?? "the team sheet";
+}
+
 export function teamSource(server: ServerManifest, latest: VersionMeta | null, lastUpload: VersionMeta | null): DataSource {
   const people = server.meta.sheet?.staff ?? 0;
+  const managers = server.meta.sheet?.managers ?? 0;
   const places = server.blocks.filter((b) => b.staff > 0).length;
-  const detail = `${plural(people, "person", "people")} · ${plural(places, "place", "places")}`;
+  const detail = `${plural(people, "person", "people")}${managers ? ` + ${plural(managers, "manager", "managers")}` : ""} · ${plural(places, "place", "places")}`;
   const verify = "Every change is listed under Manage the team → Change history, and any earlier version can be restored.";
   if (!latest) {
-    return { id: "team", layer: "Team", kind: "built-in", from: "AREA MAPPING.xlsx, the area-mapping sheet the app was built with", at: server.meta.generatedAt ?? null, fileName: "AREA MAPPING.xlsx", detail, verify };
+    const file = builtSheetName(server);
+    return { id: "team", layer: "Team", kind: "built-in", from: `${file}, the team sheet the app was built with`, at: server.meta.generatedAt ?? null, fileName: file, detail, verify };
   }
   if (lastUpload) {
     return {
@@ -45,7 +53,7 @@ export function teamSource(server: ServerManifest, latest: VersionMeta | null, l
       verify,
     };
   }
-  return { id: "team", layer: "Team", kind: "built-in", from: "The area-mapping sheet, changed in the app since", at: latest.createdAt, detail, verify };
+  return { id: "team", layer: "Team", kind: "built-in", from: `${builtSheetName(server)}, changed in the app since`, at: latest.createdAt, detail, verify };
 }
 
 async function layerSource(entry: (typeof LAYER_FILES)[number]): Promise<DataSource | null> {
@@ -57,7 +65,7 @@ async function layerSource(entry: (typeof LAYER_FILES)[number]): Promise<DataSou
   }
   const meta = (parsed as { meta?: { source?: Record<string, unknown>; counts?: { total?: unknown } } }).meta;
   const s = meta?.source;
-  if (!s || (s.kind !== "api" && s.kind !== "upload") || typeof s.from !== "string" || typeof s.verify !== "string") return null;
+  if (!s || (s.kind !== "api" && s.kind !== "upload" && s.kind !== "built-in") || typeof s.from !== "string" || typeof s.verify !== "string") return null;
   const total = typeof meta?.counts?.total === "number" ? meta.counts.total : null;
   return {
     id: entry.id,

@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { cn } from "@/lib/cn";
 import { HOVER_COLOUR, SELECTED_COLOUR } from "../styles";
-import { bandFor, NOT_IN_SHEET, ROLE_COLOUR, ROLE_NAME, ROLE_ORDER, STAFF_BANDS, type StaffFilter } from "../staffing";
+import { bandFor, MANAGER_KEY, NOT_IN_SHEET, ROLE_COLOUR, ROLE_NAME, STAFF_BANDS, WORK_ROLES, type StaffFilter } from "../staffing";
 import type { Level, ManifestBlock } from "../types";
 
 /**
@@ -165,13 +165,23 @@ export function MapGuide({ blocks, filter, onFilter, level }: Props) {
         <div className="mt-2.5 border-t border-line pt-2.5">
           <p className="text-[0.6875rem] font-semibold uppercase tracking-wider text-ink-muted">Pin colour = role</p>
           <ul className="mt-1 grid grid-cols-1 gap-0.5">
-            {ROLE_ORDER.map((role) => (
+            {WORK_ROLES.map((role) => (
               <li key={role} className="flex items-center gap-2 text-xs text-ink">
                 <Pin colour={ROLE_COLOUR[role]} />
                 {ROLE_NAME[role]}
               </li>
             ))}
           </ul>
+          <p className="mt-1.5 text-[0.6875rem] font-semibold text-ink-muted">Managers · not counted in the people number</p>
+          <ul className="mt-0.5 grid grid-cols-2 gap-x-2 gap-y-0.5">
+            {MANAGER_KEY.map(({ role, label }) => (
+              <li key={role} className="flex items-center gap-1.5 text-[0.6875rem] leading-4 text-ink">
+                <Pin colour={ROLE_COLOUR[role]} />
+                {label}
+              </li>
+            ))}
+          </ul>
+          <p className="mt-0.5 text-[0.6875rem] text-ink-muted">Deputy Manager-Primary and Dy Manager-Secondary have their Manager&apos;s colour.</p>
           <p className="mt-1.5 flex items-center gap-2 text-[0.6875rem] text-ink-muted">
             <span aria-hidden="true" className="h-1.5 w-4 shrink-0 rounded ring-1 ring-ink/60" style={{ backgroundColor: SELECTED_COLOUR }} />
             Selected

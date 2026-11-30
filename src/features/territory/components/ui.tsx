@@ -2,13 +2,13 @@ import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
 export const inputClass =
-  "block w-full rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-subtle focus:border-primary";
+  "block w-full rounded-xl border border-line-strong/80 bg-white px-3 py-2 text-sm text-ink shadow-[0_1px_2px_rgb(23_43_77/0.04)] transition placeholder:text-ink-subtle hover:border-line-strong focus:border-primary focus:ring-4 focus:ring-primary/10 focus:outline-none";
 
 export const buttonClass =
-  "inline-flex items-center justify-center rounded-lg border border-line-strong bg-surface px-3 py-1.5 text-sm font-medium text-ink hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex items-center justify-center gap-1.5 rounded-lg border border-line-strong/80 bg-white px-3 py-1.5 text-sm font-medium text-ink shadow-[0_1px_2px_rgb(23_43_77/0.05)] transition hover:border-primary/40 hover:bg-primary-soft/50 hover:text-primary-ink disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:border-line-strong/80 disabled:hover:bg-white disabled:hover:text-ink";
 
 export const primaryButtonClass =
-  "inline-flex items-center justify-center rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50";
+  "inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-white shadow-[0_6px_14px_-8px_rgb(37_99_235/0.8)] transition hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50";
 
 export function Field({ label, hint, htmlFor, children }: { label: string; hint?: string; htmlFor: string; children: ReactNode }) {
   return (
@@ -24,8 +24,8 @@ export function Field({ label, hint, htmlFor, children }: { label: string; hint?
 
 export function Section({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
   return (
-    <section className={cn("border-t border-line pt-5", className)}>
-      <h3 className="text-xs font-semibold uppercase tracking-wider text-ink">{title}</h3>
+    <section className={cn("border-t border-line/80 pt-5", className)}>
+      <h3 className="text-sm font-semibold text-ink">{title}</h3>
       <div className="mt-3 space-y-2.5 text-sm leading-6 text-ink">{children}</div>
     </section>
   );
@@ -46,8 +46,8 @@ export function Note({ children, tone = "neutral" }: { children: ReactNode; tone
   return (
     <p
       className={cn(
-        "rounded-md border px-3 py-2 text-xs leading-5",
-        tone === "warn" ? "border-warn-line bg-warn-soft text-warn-ink" : "border-line bg-surface-muted text-ink-muted",
+        "rounded-xl border px-3 py-2 text-xs leading-5",
+        tone === "warn" ? "border-warn-line bg-warn-soft text-warn-ink" : "border-line/80 bg-surface-muted/70 text-ink-muted",
       )}
     >
       {children}

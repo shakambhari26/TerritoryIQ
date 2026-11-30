@@ -426,6 +426,14 @@ const SERVER_ONLY = [
   "src/features/globe/team-admin.server.ts",
   "src/features/globe/roster/roster.server.ts",
   "src/features/globe/roster/sheet-import.server.ts",
+  // A network lens (dealers): its built file's types, the projection of it, and the module that reads it (names included).
+  "src/features/globe/lenses/network-server-types.ts",
+  "src/features/globe/lenses/network-projection.server.ts",
+  "src/features/globe/lenses/network.server.ts",
+  // The customer lens: its built file's types (firms, owners, phones), the projection of it, and the module that reads it.
+  "src/features/globe/lenses/customer-server-types.ts",
+  "src/features/globe/lenses/customers-projection.server.ts",
+  "src/features/globe/lenses/customers.server.ts",
 ];
 
 function resolveImport(from: string, specifier: string): string | null {
@@ -477,9 +485,23 @@ describe("structure: client code cannot reach the names-bearing manifest or its 
       "src/app/api/globe/district-team/route.ts",
       "src/app/geo/globe-boundaries.json/route.ts",
       "src/app/globe/page.tsx",
+      // A network lens (dealers) is placed on the same places, so its server module reads the projected manifest.
+      "src/features/globe/lenses/network.server.ts",
     ]);
-    // The two team routes share one hardened handler.
-    assert.deepEqual((importers.get("src/features/globe/block-rows-route.server.ts") ?? []).sort(), ["src/app/api/globe/block-rows/route.ts", "src/app/api/globe/district-team/route.ts"]);
+    // The team routes, the dealer route and the customer route share one hardened handler.
+    assert.deepEqual((importers.get("src/features/globe/block-rows-route.server.ts") ?? []).sort(), [
+      "src/app/api/globe/block-rows/route.ts",
+      "src/app/api/globe/customers/route.ts",
+      "src/app/api/globe/dealers/route.ts",
+      "src/app/api/globe/district-team/route.ts",
+    ]);
+    // The customer list is read only by the page (counts and the India map), its own route (one state at a time) and the
+    // India outline route (for the integrity record).
+    assert.deepEqual((importers.get("src/features/globe/lenses/customers.server.ts") ?? []).sort(), ["src/app/api/globe/customers/route.ts", "src/app/geo/india-boundaries.json/route.ts", "src/app/globe/page.tsx"]);
+    assert.deepEqual((importers.get("src/features/globe/lenses/customers-projection.server.ts") ?? []).sort(), ["src/features/globe/lenses/customers.server.ts"]);
+    // A network lens's names are read only by the page (counts) and its own route (one district at a time).
+    assert.deepEqual((importers.get("src/features/globe/lenses/network.server.ts") ?? []).sort(), ["src/app/api/globe/dealers/route.ts", "src/app/globe/page.tsx"]);
+    assert.deepEqual((importers.get("src/features/globe/lenses/network-projection.server.ts") ?? []).sort(), ["src/features/globe/lenses/network.server.ts"]);
     assert.deepEqual((importers.get("src/features/globe/overlay-projection.server.ts") ?? []).sort(), ["src/features/globe/overlay.server.ts"]);
     for (const file of importers.get("src/features/globe/server-types.ts") ?? []) assert.match(file, /\.server\.ts$/, `${file} should import server-types only from a server module`);
     for (const [file, text] of sources) {

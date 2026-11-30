@@ -2,7 +2,16 @@
 
 ## Current design (2026-11-16): the sales team map
 
-The globe shows **one thing only: the area-mapping sheet** (`data-source/AREA MAPPING.xlsx`). Visits, customers,
+**Team sheet (2026-11-25):** the sheet is now `data-source/District_Person_Designation_Block_Mapping.xlsx` (its block-by-block
+"Dump" sheet; the same 358 rows as `AREA MAPPING.xlsx`, which stays in `data-source/`). Besides ASM, Primary, Secondary and
+DSO it lists managers (Consultant, GM, Sr. DGM, DGM, AGM, Sr. Manager, Sr. ASM, Manager / Deputy Manager Primary and
+Secondary). Managers are shown with their title in every team list but are **not counted** in any headcount or colour
+(`MANAGER_ROLES` in `src/features/globe/staffing.ts`). The build checks the workbook's "Person wise" and "District wise"
+sheets against the block sheet. After replacing the team sheet: `npm run data:build-globe`, then
+`npm run team:adopt-sheet -- --apply` (saves the rebuilt sheet as the team in force; earlier versions stay restorable),
+then `npm run team:dealer-primaries -- --apply`.
+
+The globe shows **one thing only: the area-mapping sheet** (originally `data-source/AREA MAPPING.xlsx`). Visits, customers,
 segments, insight cards, the market overview and the "Open in 2D workspace" links have been removed from the globe.
 Dealers, distributors and influencers are planned as later layers. Everything below this section describes the earlier
 prototype and is kept as history; where it disagrees with this section, this section is current.
@@ -14,8 +23,11 @@ prototype and is kept as history; where it disagrees with this section, this sec
   district by normalised name, or by an explicit, reviewed alias (spelling differences, renamed blocks such as
   Contai-II → Deshapran, blocks listed under another district's territory such as Jangipara and Khanakul under Howrah).
   Municipal areas and newer blocks with no OpenStreetMap boundary (Kolkata boroughs, Behala, Bidhannagar, Durgapur MC,
-  Siliguri, Chandannagar, Banarhat, Kranti) are placed in their district with their team and shown as "no outline": no
-  shape is invented. The build **fails** if any row is unresolved or matches more than one outline.
+  Chandannagar, Banarhat, Kranti) are placed in their district with their team and shown as "no outline": no
+  shape is invented. Siliguri (`TOWN_OUTLINES`, since 2026-11-25) is drawn from OpenStreetMap's town outline (way
+  22826546, `data/raw/osm/places-geom-01.json`), clipped to Matigara block and cut out of it
+  (`src/features/geo/clip.ts`); only its Darjeeling part is drawn, as the sheet lists it under Darjeeling. The build
+  **fails** if any row is unresolved or matches more than one outline.
 - **Result (current sheet):** 358 rows → 357 on the map (276 by name, 70 by alias, 11 areas without an outline) and 1
   outside West Bengal (Jharkhand-W, reported, not drawn). 352 places, 341 outlined, in 22 districts; Kalimpong is the one
   district the sheet does not list. 223 distinct people.

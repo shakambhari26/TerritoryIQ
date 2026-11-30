@@ -9,7 +9,7 @@
  */
 
 import { deriveKey } from "../../geo/names.ts";
-import { PLACE_NAME_FIXES } from "../area-mapping.config.ts";
+import { PERSON_NAME_FIXES, PLACE_NAME_FIXES } from "../area-mapping.config.ts";
 
 /** Name key for matching places: case, dashes, spacing and the trailing numeral normalised; "block"/"subdivision" dropped. */
 export function matchKey(label: string): string {
@@ -24,7 +24,8 @@ export function tidyName(raw: string): string {
   }
   const words = name.split(" ");
   if (words.length >= 3 && words.at(-1)!.toLowerCase() === words.at(-2)!.toLowerCase()) words.pop();
-  return words.join(" ");
+  const tidy = words.join(" ");
+  return PERSON_NAME_FIXES[tidy] ?? tidy;
 }
 
 export function editDistance(a: string, b: string): number {

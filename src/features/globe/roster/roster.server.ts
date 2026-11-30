@@ -8,6 +8,7 @@ import "server-only";
  */
 
 import type { ServerManifest, ServerRecord } from "../server-types.ts";
+import { isManager, isWorkRole, WORK_ROLES } from "../staffing.ts";
 import type { PlaceChange } from "../team-types.ts";
 
 export type { PlaceChange };
@@ -15,7 +16,8 @@ export type { PlaceChange };
 /** Place (block) ID → its rows. */
 export type Roster = Record<string, ServerRecord[]>;
 
-export const ROLES = ["ASM", "PRIMARY", "SECONDARY", "DSO"] as const;
+/** The roles a person can be added or removed in on the Globe (managers come from the team sheet only). */
+export const ROLES = WORK_ROLES;
 export type Role = (typeof ROLES)[number];
 
 export function rosterOf(server: ServerManifest): Roster {
@@ -29,20 +31,21 @@ const distinct = (rows: ServerRecord[], keep: (role: string) => boolean) =>
 export function applyRoster(base: ServerManifest, roster: Roster): ServerManifest {
   const blocks = base.blocks.map((b) => {
     const records = (roster[b.id] ?? []).map((r) => ({ ...r, namedPeople: r.people.filter((p) => p.name && !p.vacant).length }));
-    const staff = distinct(records, () => true).size;
+    // Headcounts are the working team only: managers are listed but never counted (see MANAGER_ROLES).
+    const staff = distinct(records, isWorkRole).size;
     return {
       ...b,
       records,
       state: staff > 0 ? ("represented" as const) : ("unresolved" as const),
       staff,
-      fieldStaff: distinct(records, (role) => role !== "ASM").size,
+      fieldStaff: distinct(records, (role) => isWorkRole(role) && role !== "ASM").size,
       roleCounts: {
         ASM: distinct(records, (role) => role === "ASM").size,
         PRIMARY: distinct(records, (role) => role === "PRIMARY").size,
         SECONDARY: distinct(records, (role) => role === "SECONDARY").size,
         DSO: distinct(records, (role) => role === "DSO").size,
       },
-      vacancies: records.reduce((n, r) => n + r.people.filter((p) => p.vacant).length, 0),
+      vacancies: records.reduce((n, r) => n + r.people.filter((p) => p.vacant && isWorkRole(p.role)).length, 0),
     };
   });
   const districts = base.districts.map((d) => {
@@ -52,14 +55,14 @@ export function applyRoster(base: ServerManifest, roster: Roster): ServerManifes
     return {
       ...d,
       state: represented > 0 ? ("represented" as const) : ("unresolved" as const),
-      staff: distinct(rows, () => true).size,
-      vacancies: rows.reduce((n, r) => n + r.people.filter((p) => p.vacant).length, 0),
+      staff: distinct(rows, isWorkRole).size,
+      vacancies: rows.reduce((n, r) => n + r.people.filter((p) => p.vacant && isWorkRole(p.role)).length, 0),
       representedBlockCount: represented,
     };
   });
   // Field staff by how many places each covers (index = places, value = people).
   const places = new Map<string, number>();
-  for (const b of blocks) for (const name of distinct(b.records, (role) => role !== "ASM")) places.set(name, (places.get(name) ?? 0) + 1);
+  for (const b of blocks) for (const name of distinct(b.records, (role) => isWorkRole(role) && role !== "ASM")) places.set(name, (places.get(name) ?? 0) + 1);
   const spread: number[] = [];
   for (const n of places.values()) spread[n] = (spread[n] ?? 0) + 1;
   const allRows = blocks.flatMap((b) => b.records);
@@ -80,7 +83,8 @@ export function applyRoster(base: ServerManifest, roster: Roster): ServerManifes
       sheet: {
         rows: sheet?.rows ?? allRows.length,
         mappedRows: allRows.length,
-        staff: distinct(allRows, () => true).size,
+        staff: distinct(allRows, isWorkRole).size,
+        managers: distinct(allRows, isManager).size,
         spread: Array.from(spread, (v) => v ?? 0),
       },
     },

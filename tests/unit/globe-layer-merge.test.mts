@@ -32,7 +32,7 @@ describe("joining the served outlines to the validated manifest", { skip: ready 
     assert.ok(result.ok);
     assert.deepEqual(result.refused, []);
     assert.equal(result.overlay.districts.filter((d) => d.geometry).length, 23);
-    assert.equal(result.overlay.blocks.filter((b) => b.geometry).length, 341);
+    assert.equal(result.overlay.blocks.filter((b) => b.geometry).length, 342, "341 block outlines and the Siliguri town outline");
     assert.ok(result.overlay.blocks.every((b) => !b.geometry || b.geometry.d.startsWith("M")));
   });
 

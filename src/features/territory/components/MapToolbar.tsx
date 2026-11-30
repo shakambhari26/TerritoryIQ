@@ -2,7 +2,6 @@
 
 import { cn } from "@/lib/cn";
 import { LEVEL_LABEL, type Crumb, type MapContext } from "../map-level";
-import { MAP_LAYERS, type MapLayerMode } from "../map-style";
 import type { SearchEntry, SearchHit } from "../search";
 import { MapSearch } from "./MapSearch";
 
@@ -13,8 +12,6 @@ interface MapToolbarProps {
   backLabel: string | null;
   onBack: () => void;
   onCrumb: (crumb: Crumb) => void;
-  layerMode: MapLayerMode;
-  onLayerMode: (mode: MapLayerMode) => void;
   searchIndex: readonly SearchEntry[];
   districtName: string | null;
   onSearchPick: (hit: SearchHit) => void;
@@ -28,7 +25,7 @@ interface MapToolbarProps {
 }
 
 /**
- * The map's header: where the map is (breadcrumb and level), a way back up, the layer switch, search, and the
+ * The map's header: where the map is (breadcrumb and level), a way back up, the pins, search, and the
  * toggle for the details panel. Going down a level is a click on the map or a search pick; going up is here.
  */
 export function MapToolbar({
@@ -37,8 +34,6 @@ export function MapToolbar({
   backLabel,
   onBack,
   onCrumb,
-  layerMode,
-  onLayerMode,
   searchIndex,
   districtName,
   onSearchPick,
@@ -57,7 +52,7 @@ export function MapToolbar({
             type="button"
             onClick={onBack}
             data-testid="map-back"
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-surface px-2.5 text-sm font-medium text-ink hover:bg-surface-muted"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-line bg-white px-2.5 text-sm font-medium text-ink shadow-[0_1px_2px_rgb(23_43_77/0.05)] transition hover:border-primary/40 hover:text-primary-ink"
           >
             <svg aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 4 6 10l6 6" />
@@ -78,7 +73,7 @@ export function MapToolbar({
                   </span>
                 ) : null}
                 {crumb.current ? (
-                  <span aria-current="page" className="truncate font-semibold text-ink">
+                  <span aria-current="page" className="truncate text-[0.9375rem] font-semibold tracking-tight text-ink">
                     {crumb.label}
                   </span>
                 ) : (
@@ -90,28 +85,11 @@ export function MapToolbar({
             ))}
           </ol>
         </nav>
-        <span data-testid="map-level" className="rounded-full bg-surface-muted px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-ink-muted @max-5xl:sr-only">
+        <span data-testid="map-level" className="rounded-full bg-primary-soft px-2 py-0.5 text-[0.625rem] font-semibold uppercase tracking-wider text-primary-ink ring-1 ring-primary/15 @max-5xl:sr-only">
           {LEVEL_LABEL[context.level]}
         </span>
       </div>
 
-      <div role="group" aria-label="Map layer" className="inline-flex w-full gap-0.5 rounded-lg bg-surface-muted p-0.5 text-xs font-medium sm:ml-auto sm:w-auto" data-testid="layer-switch">
-        {MAP_LAYERS.map((layer) => (
-          <button
-            key={layer.value}
-            type="button"
-            aria-pressed={layerMode === layer.value}
-            title={layer.hint}
-            onClick={() => onLayerMode(layer.value)}
-            className={cn(
-              "h-8 flex-auto whitespace-nowrap rounded-md px-2 @3xl:px-2.5 sm:flex-none",
-              layerMode === layer.value ? "bg-surface font-semibold text-primary-ink shadow-float ring-1 ring-primary/25" : "text-ink-muted hover:text-ink",
-            )}
-          >
-            {layer.label}
-          </button>
-        ))}
-      </div>
       <button
         type="button"
         aria-pressed={pinsOn}
@@ -119,8 +97,8 @@ export function MapToolbar({
         data-testid="pins-toggle"
         title={pinCount === 0 ? "No representative pins are supported by the data for this view" : `${pinsOn ? "Hide" : "Show"} the ${pinCount} representative pins`}
         className={cn(
-          "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium",
-          pinsOn ? "border-marker/50 bg-orange-50 text-ink" : "border-line bg-surface text-ink hover:bg-surface-muted",
+          "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition sm:ml-auto",
+          pinsOn ? "border-marker/40 bg-[linear-gradient(135deg,#fff7ed,#ffedd5)] text-ink shadow-[0_6px_14px_-10px_rgb(234_88_12/0.8)]" : "border-line bg-white text-ink hover:bg-surface-muted",
         )}
       >
         <svg aria-hidden="true" focusable="false" viewBox="0 0 28 36" width="10" height="13" className="shrink-0 overflow-visible">
@@ -138,7 +116,10 @@ export function MapToolbar({
           onClick={onToggleDetails}
           data-testid="details-toggle"
           title={detailsOpen ? "Hide the details panel" : "Show the details panel"}
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 text-xs font-medium text-ink hover:bg-surface-muted"
+          className={cn(
+            "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-medium transition",
+            detailsOpen ? "border-primary/30 bg-primary-soft text-primary-ink" : "border-line bg-white text-ink hover:bg-surface-muted",
+          )}
         >
           <svg aria-hidden="true" focusable="false" viewBox="0 0 20 20" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
             <rect x="2.5" y="3.5" width="15" height="13" rx="2" />

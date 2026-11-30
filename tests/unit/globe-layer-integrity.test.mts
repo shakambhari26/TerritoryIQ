@@ -59,10 +59,14 @@ describe("the globe outline file is served only if it is the validated dataset",
     it("the served file is exactly the validated outlines: the same set of units, each once, none the manifest rejected", () => {
       const validated = [...manifest.districts, ...manifest.blocks].filter((u) => u.geometry).map((u) => u.id).sort();
       assert.deepEqual(parsed.shapes.map((s) => s.featureId).sort(), validated);
-      assert.equal(parsed.shapes.length, 23 + 341, "23 districts and 341 outlined places from the area-mapping sheet");
+      // 23 districts plus every outlined place (341 blocks, and town outlines such as Siliguri: TOWN_OUTLINES).
+      assert.equal(manifest.meta.counts.districtsDrawn, 23);
+      assert.ok(manifest.meta.counts.blocksDrawn >= 341, "every outlined place from the team sheet");
+      assert.equal(parsed.shapes.length, 23 + manifest.meta.counts.blocksDrawn);
       assert.equal(parsed.meta.kind, GLOBE_LAYER_KIND);
       assert.match(String(parsed.meta.status), /^Provisional/);
-      assert.match(manifest.meta.inputs["AREA MAPPING.xlsx"].sha256, /^[0-9a-f]{64}$/, "records the sheet it was built from");
+      const sheetInput = Object.values(manifest.meta.inputs).find((input) => input.kind === "area-mapping-sheet");
+      assert.match(sheetInput?.sha256 ?? "", /^[0-9a-f]{64}$/, "records the sheet it was built from");
     });
 
     it("joins to the manifest in the browser with nothing refused", () => {
@@ -220,10 +224,8 @@ describe("the globe outline file is served only if it is the validated dataset",
     });
   });
 
-  it("the workspace route handler and its file are untouched by this work", () => {
-    const route = readFileSync(join(ROOT, "src", "app", "geo", "boundaries.json", "route.ts"), "utf8");
-    assert.match(route, /getLayerText\(\)/);
-    assert.doesNotMatch(route, /globe/i);
-    assert.ok(!existsSync(join(ROOT, "src", "app", "geo", "boundaries.json", "globe")));
+  it("the Workspace draws this same validated file: there is no second outline route", () => {
+    assert.ok(!existsSync(join(ROOT, "src", "app", "geo", "boundaries.json")));
+    assert.match(readFileSync(join(ROOT, "src", "features", "territory", "components", "Workspace.tsx"), "utf8"), /const LAYER_URL = "\/geo\/globe-boundaries\.json"/);
   });
 });

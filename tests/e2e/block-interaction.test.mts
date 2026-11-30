@@ -1,16 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
-import path from "node:path";
 import { after, before, describe, it } from "node:test";
 import type { Browser, Page } from "playwright-core";
 import { staffNames } from "../../scripts/verify-public-assets.mjs";
 import { buildModel } from "../../src/features/territory/model.ts";
+import { BAND_WORDS, teamPeople } from "../../src/features/territory/people.ts";
 import { blockPins, type PinAnchor, type RepresentativePin } from "../../src/features/territory/representatives.ts";
 import { selectionForFeature, selectionToHash } from "../../src/features/territory/selection.ts";
-import { ALLOCATION_STATE_LABEL, type BoundaryLayer } from "../../src/features/territory/types.ts";
-import { dataset, launch, openPage, skipReason, startServer, type Server } from "./harness.mts";
+import { dataset, globeLayer, launch, openPage, skipReason, startServer, type Server } from "./harness.mts";
 
-const ROOT = path.resolve(import.meta.dirname, "..", "..");
 const PIN = '[data-testid="representative-pin"]';
 const CLUSTER = '[data-testid="pin-cluster"]';
 const PANEL = '[data-testid="representatives-panel"]';
@@ -20,8 +17,9 @@ const DETAILS = '[data-testid="details-panel"]';
 
 /**
  * The block interaction on the Workspace map. What a block shows is decided by the current selection (the URL hash),
- * never by an earlier click: the details panel holds the people, the map shows one compact card (name and allocation
- * state) for the selected block, and a hover preview is its own, labelled thing that never replaces either.
+ * never by an earlier click: the details panel holds the people, the map shows one compact card (name, how many people
+ * and their colour band, as the Globe counts them) for the selected block, and a hover preview is its own, labelled thing
+ * that never replaces either. Blocks are the Globe's places, and the Workspace draws the Globe's outline file.
  */
 describe("block selection, hover and the representative pins in a real browser", { skip: skipReason }, () => {
   let server: Server;
@@ -30,11 +28,13 @@ describe("block selection, hover and the representative pins in a real browser",
   let model: ReturnType<typeof buildModel>;
   let anchors: Map<string, PinAnchor>;
   let names: string[];
+  let team: ReturnType<typeof teamPeople>;
 
   before(async () => {
     data = await dataset();
-    const layer = JSON.parse(await readFile(path.join(ROOT, "data", "generated", "boundaries.json"), "utf8")) as BoundaryLayer;
-    model = buildModel(data, []);
+    const layer = await globeLayer();
+    model = buildModel(data);
+    team = teamPeople(data);
     anchors = new Map(layer.shapes.filter((s) => s.anchor && !s.featureId.startsWith("GD-")).map((s) => [s.featureId, s.anchor!]));
     names = staffNames(data);
     server = await startServer();
@@ -48,7 +48,13 @@ describe("block selection, hover and the representative pins in a real browser",
   const districtPins = (districtId: string) => blockPins(model, anchors, (id) => model.featureById.get(id)?.districtId === districtId);
   const namesOf = (pin: RepresentativePin) => pin.records.flatMap((r) => r.people.filter((p) => !p.vacant).map((p) => p.name!));
   const blockName = (fid: string) => model.featureById.get(fid)!.name;
-  const stateLabel = (fid: string) => ALLOCATION_STATE_LABEL[model.featureAllocation.get(fid)!.state];
+  /** What the card and the tooltip say under the name: the place's people and its colour band, as the Globe counts them. */
+  const peopleLabel = (fid: string) => {
+    const p = team.byPlace.get(fid);
+    return p ? `${p.people} ${p.people === 1 ? "person" : "people"} · ${BAND_WORDS[p.band.key]}` : "Nobody listed";
+  };
+  /** The details panel showing this place (a pin or a click on a single-row place selects its row, which shows the place). */
+  const detailsOf = (fid: string) => `[data-testid="details-feature"][data-feature-id="${fid}"]`;
   const hashFor = (fid: string) => selectionToHash(selectionForFeature(model, fid));
 
   const open = async (width = 1440, height = 1000, hash = "") => {
@@ -118,7 +124,7 @@ describe("block selection, hover and the representative pins in a real browser",
     const { page, context, a, aOnly } = await openPair();
     await page.locator(`${PIN}[data-pin-id="${a.id}"]`).click();
     const aId = a.anchorFeatureId;
-    await page.locator(`[data-testid="details-unit"]`).waitFor();
+    await page.locator(detailsOf(aId)).waitFor();
     assert.equal(await currentHash(page), hashFor(aId), "the pin selects exactly what a click on the outline selects");
     assert.equal(await page.locator(PANEL).count(), 0, "no floating representatives card");
     // The details panel is where the people are.
@@ -133,7 +139,7 @@ describe("block selection, hover and the representative pins in a real browser",
     const cardText = await card.innerText();
     assert.match(cardText, /selected/i);
     assert.ok(cardText.includes(blockName(aId)), "the card names the selected block");
-    assert.ok(cardText.includes(stateLabel(aId)), "and its allocation state");
+    assert.ok(cardText.includes(peopleLabel(aId)), "and its people and colour band");
     assert.deepEqual(names.filter((n) => cardText.includes(n)), [], "no staff name on the map card");
     assert.equal(await page.locator(`${PIN}[data-pin-id="${a.id}"]`).getAttribute("aria-haspopup"), null, "a block pin opens no dialog");
     assert.match((await page.locator(`${PIN}[data-pin-id="${a.id}"]`).getAttribute("aria-label")) ?? "", /Show this block in the details panel/);
@@ -143,16 +149,16 @@ describe("block selection, hover and the representative pins in a real browser",
   it("selecting block B replaces A: the card, the details panel and the URL all follow B, and nothing of A remains visible", async () => {
     const { page, context, a, b, aOnly, bOnly } = await openPair();
     await page.locator(`${PIN}[data-pin-id="${a.id}"]`).click();
-    await page.locator(`[data-testid="details-unit"][data-unit-id="${a.records[0].unitId}"]`).waitFor();
+    await page.locator(detailsOf(a.anchorFeatureId)).waitFor();
     await page.locator(`${PIN}[data-pin-id="${b.id}"]`).click();
-    await page.locator(`[data-testid="details-unit"][data-unit-id="${b.records[0].unitId}"]`).waitFor();
+    await page.locator(detailsOf(b.anchorFeatureId)).waitFor();
     const bId = b.anchorFeatureId;
     assert.equal(await currentHash(page), hashFor(bId));
     assert.equal(await page.locator(PANEL).count(), 0);
     assert.equal(await page.locator(CARD).count(), 1, "one selection card, never two");
     assert.equal(await page.locator(CARD).getAttribute("data-feature-id"), bId);
     const cardText = await textOf(page, CARD);
-    assert.ok(cardText.includes(blockName(bId)) && cardText.includes(stateLabel(bId)));
+    assert.ok(cardText.includes(blockName(bId)) && cardText.includes(peopleLabel(bId)));
     const details = await textOf(page, DETAILS);
     assert.ok(bOnly.every((n) => details.includes(n)), "B's staff are in the details panel");
     // Nothing of A: not its card, not its staff anywhere a visitor or a screen reader can read.
@@ -165,7 +171,7 @@ describe("block selection, hover and the representative pins in a real browser",
   it("hovering another block previews it as a hover tooltip and never overwrites the selected block's card, details or URL", async () => {
     const { page, context, a, b, aOnly, bOnly } = await openPair();
     await page.locator(`${PIN}[data-pin-id="${a.id}"]`).click();
-    await page.locator(`[data-testid="details-unit"][data-unit-id="${a.records[0].unitId}"]`).waitFor();
+    await page.locator(detailsOf(a.anchorFeatureId)).waitFor();
     await page.waitForTimeout(700);
     const hashBefore = await currentHash(page);
     const bId = b.anchorFeatureId;
@@ -178,13 +184,13 @@ describe("block selection, hover and the representative pins in a real browser",
     assert.equal(await tip.getAttribute("data-kind"), "hover");
     assert.equal(await tip.getAttribute("data-feature-id"), bId);
     const tipText = await tip.innerText();
-    assert.ok(tipText.includes(blockName(bId)) && tipText.includes(stateLabel(bId)), "the tooltip is B's name and allocation state");
+    assert.ok(tipText.includes(blockName(bId)) && tipText.includes(peopleLabel(bId)), "the tooltip is B's name, people and colour band");
     assert.doesNotMatch(tipText, /selected/i, "a hover preview never says it is the selection");
     assert.deepEqual(names.filter((n) => tipText.includes(n)), [], "no staff name in a hover tooltip");
     // The selection is still A, everywhere.
     assert.equal(await currentHash(page), hashBefore, "hover does not touch the URL");
     assert.equal(await page.locator(CARD).getAttribute("data-feature-id"), a.anchorFeatureId);
-    assert.equal(await page.locator('[data-testid="details-unit"]').getAttribute("data-unit-id"), a.records[0].unitId);
+    assert.equal(await page.locator('[data-testid="details-feature"]').getAttribute("data-feature-id"), a.anchorFeatureId);
     const details = await textOf(page, DETAILS);
     assert.ok(aOnly.every((n) => details.includes(n)), "the details panel still shows A's staff");
     assert.deepEqual(bOnly.filter((n) => details.includes(n)), [], "and none of B's");
@@ -216,10 +222,10 @@ describe("block selection, hover and the representative pins in a real browser",
     const { page, context, a, b, aOnly } = await openPair();
     const [aId, bId] = [a.anchorFeatureId, b.anchorFeatureId];
     await setHash(page, hashFor(aId));
-    await page.locator(`[data-testid="details-unit"][data-unit-id="${a.records[0].unitId}"]`).waitFor();
+    await page.locator(detailsOf(aId)).waitFor();
     assert.equal(await page.locator(CARD).getAttribute("data-feature-id"), aId);
     await setHash(page, hashFor(bId));
-    await page.locator(`[data-testid="details-unit"][data-unit-id="${b.records[0].unitId}"]`).waitFor();
+    await page.locator(detailsOf(bId)).waitFor();
     assert.equal(await page.locator(CARD).getAttribute("data-feature-id"), bId, "the card follows the URL at once");
     const everything = await readable(page);
     assert.deepEqual(aOnly.filter((n) => everything.includes(n)), [], "no staff name of A once the URL names B");
@@ -266,13 +272,14 @@ describe("block selection, hover and the representative pins in a real browser",
   });
 
   it("the territory ASM card is tied to the selection: it closes when the selection changes and does not return when it changes back", async () => {
-    const unlinked = [...model.unitById.keys()].find((id) => !model.links.get(id)?.featureId);
-    assert.ok(unlinked, "the workbook has a row with no linked block, which keeps the map at the state level");
+    // A sales territory: a selection that keeps the map at the state level (every sheet row is on a place, so a row would not).
+    const territory = data.salesTerritories[0].id;
     const { page, context } = await open();
     await page.locator(PIN).first().click();
     await page.locator(PANEL).waitFor();
     assert.equal(await page.locator(`${PIN}[aria-expanded="true"]`).count(), 1);
-    await setHash(page, `#unit=${encodeURIComponent(unlinked)}`);
+    await setHash(page, `#territory=${encodeURIComponent(territory)}`);
+    assert.equal(await page.locator('[data-testid="geo-map"]').getAttribute("data-level"), "state");
     assert.equal(await page.locator(PANEL).count(), 0, "the card does not outlive the selection it was opened under");
     await setHash(page, "");
     assert.equal(await page.locator(PANEL).count(), 0, "and does not come back when the selection returns to what it was");

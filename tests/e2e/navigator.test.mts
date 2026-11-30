@@ -2,21 +2,29 @@ import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import type { Browser } from "playwright-core";
 import { buildModel } from "../../src/features/territory/model.ts";
-import { dataset, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
+import { BAND_WORDS, STAFF_BANDS, teamPeople } from "../../src/features/territory/people.ts";
+import { territoryPins, type PinAnchor } from "../../src/features/territory/representatives.ts";
+import { dataset, globeLayer, launch, openPage, runAxe, skipReason, startServer, type Server } from "./harness.mts";
 
 /**
  * The district navigator: a rail inside the map frame when the frame is wide, the details panel's list otherwise. The
- * choice is made by CSS container queries, so these tests read what is actually visible at each window size.
+ * choice is made by CSS container queries, so these tests read what is actually visible at each window size. Each row and
+ * the summary count people per place exactly as the Globe does (people.ts), so the figures are worked out from the
+ * Globe's build here, never typed in.
  */
 describe("the district navigator in a real browser", { skip: skipReason }, () => {
   let server: Server;
   let browser: Browser;
   let data: Awaited<ReturnType<typeof dataset>>;
   let model: ReturnType<typeof buildModel>;
+  let team: ReturnType<typeof teamPeople>;
+  let anchors: Map<string, PinAnchor>;
 
   before(async () => {
     data = await dataset();
-    model = buildModel(data, []);
+    model = buildModel(data);
+    team = teamPeople(data);
+    anchors = new Map((await globeLayer()).shapes.filter((s) => s.anchor && !s.featureId.startsWith("GD-")).map((s) => [s.featureId, s.anchor!]));
     server = await startServer();
     browser = await launch();
   });
@@ -27,6 +35,11 @@ describe("the district navigator in a real browser", { skip: skipReason }, () =>
 
   const RAIL = '[data-testid="district-rail"]';
   const PANEL_LIST = '[data-testid="details-panel"] [data-testid="district-list"]';
+
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  /** A band bar's counts, as { low, few, good, many }. */
+  const bandCounts = async (within: import("playwright-core").Locator) =>
+    Object.fromEntries(await within.locator("[data-band-count]").evaluateAll((els) => els.map((el) => [el.getAttribute("data-band-count"), Number(el.lastElementChild!.textContent)])));
 
   const open = async (width: number, height: number, hash = "") => {
     const opened = await openPage(browser, width, height);
@@ -47,8 +60,12 @@ describe("the district navigator in a real browser", { skip: skipReason }, () =>
     assert.ok(rail.x >= frame.x && rail.x + rail.width <= map.x + 1, "the rail is inside the frame, left of the map");
     assert.equal(Math.round(rail.width), 256);
     assert.ok(Math.abs(rail.height - map.height) <= 1, "and as tall as the map");
-    assert.match(await page.locator('[data-testid="navigator-summary"]').innerText(), /West Bengal[\s\S]*309 of 345 blocks have provisional outlines/);
-    assert.match(await page.locator('[data-testid="navigator-pins"]').innerText(), /21 ASM pins, one per sales territory \(provisional\)/);
+    const summary = page.locator('[data-testid="navigator-summary"]');
+    const s = team.summary;
+    assert.match(flat(await summary.innerText()), new RegExp(`^State overview West Bengal ${s.places} places, ${s.people} different people\\. Places by people`, "i"));
+    assert.deepEqual(await bandCounts(summary), s.byBand, "the summary's band bar counts the state's places as the Globe does");
+    const pins = territoryPins(model, anchors).length;
+    assert.equal(flat(await page.locator('[data-testid="navigator-pins"]').innerText()), `${pins} ASM pins, one per sales territory`);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scroll");
     assert.deepEqual([...hosts], [new URL(server.baseUrl).host], "no request leaves localhost");
     assert.deepEqual(errors, []);
@@ -83,16 +100,29 @@ describe("the district navigator in a real browser", { skip: skipReason }, () =>
     await context.close();
   });
 
-  it("each row shows its district's outlined blocks and reads the same counts as the model", async () => {
+  it("each row shows its district's people per place in the Globe's colour, the same figures the Globe counts", async () => {
     const { page, context } = await open(1920, 1080);
+    const names = (await page.locator(`${RAIL} [data-testid="district-row"]`).evaluateAll((els) => els.map((el) => el.getAttribute("data-district-id")!))).map((id) => model.featureById.get(id)!.name);
+    assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)), "A to Z");
     for (const district of data.features.filter((f) => f.kind === "district")) {
-      const rollup = model.districtRollup.get(district.id)!;
+      const d = team.byDistrict.get(district.id)!;
       const row = page.locator(`${RAIL} [data-district-id="${district.id}"]`);
       assert.equal(await row.count(), 1, `${district.name} has a row`);
-      const text = (await row.innerText()).replace(/\s+/g, " ");
-      assert.ok(text.includes(district.name), `${district.name}: named`);
-      assert.ok(text.includes(rollup.blocks > 0 ? `${rollup.withBoundary}/${rollup.blocks}` : "none"), `${district.name}: "${text}" shows ${rollup.withBoundary}/${rollup.blocks}`);
-      assert.match((await row.getAttribute("title")) ?? "", rollup.blocks > 0 ? /blocks? outlined/ : /no blocks in the reference list/);
+      const text = flat(await row.innerText());
+      assert.ok(text.startsWith(district.name), `${district.name}: named`);
+      const title = (await row.getAttribute("title")) ?? "";
+      const swatch = await row.locator('span[aria-hidden="true"][style]').evaluateAll((els) => els.map((el) => (el as HTMLElement).style.background));
+      if (d.average === null) {
+        assert.ok(text.includes("no places"), `${district.name}: "${text}" says it has no places`);
+        assert.equal(title, `${district.name}: the sheet lists no place here`);
+        assert.equal(swatch.length, 0, `${district.name}: no colour for a district with no places`);
+      } else {
+        assert.ok(text.includes(`${d.average.toFixed(1)} / place`), `${district.name}: "${text}" shows ${d.average.toFixed(1)} / place`);
+        assert.equal(title, `${district.name}: ${d.people} people in ${d.places} places, ${d.average.toFixed(1)} per place (${BAND_WORDS[d.band!.key].toLowerCase()})`);
+        const colour = STAFF_BANDS.find((b) => b.key === d.band!.key)!.colour;
+        const rgb = `rgb(${parseInt(colour.slice(1, 3), 16)}, ${parseInt(colour.slice(3, 5), 16)}, ${parseInt(colour.slice(5, 7), 16)})`;
+        assert.deepEqual(swatch, [rgb], `${district.name}: the Globe's colour for ${d.average.toFixed(1)} people per place`);
+      }
     }
     await context.close();
   });
@@ -106,7 +136,10 @@ describe("the district navigator in a real browser", { skip: skipReason }, () =>
     await page.waitForFunction(() => document.querySelector('[data-testid="geo-map"]')?.getAttribute("data-level") === "district");
     assert.equal(await row.getAttribute("aria-current"), "true", "the row is marked as the open district");
     assert.equal(await page.evaluate(() => decodeURIComponent(window.location.hash)), `#feature=${bankura.id}`, "the selection is in the address, as for any other pick");
-    assert.match(await page.locator('[data-testid="navigator-summary"]').innerText(), /District view[\s\S]*Bankura[\s\S]*20 of 22 blocks have provisional outlines/i);
+    const d = team.byDistrict.get(bankura.id)!;
+    const summary = page.locator('[data-testid="navigator-summary"]');
+    assert.match(flat(await summary.innerText()), new RegExp(`^District view Bankura ${d.places} places, ${d.people} different people\\.`, "i"));
+    assert.deepEqual(await bandCounts(summary), d.byBand, "the summary's band bar follows to the district");
     assert.equal(await page.locator('path[data-highlight="focus"]').count(), 1, "the district is selected on the map");
     // Going back up clears the mark.
     await page.getByTestId("map-back").click();
@@ -158,13 +191,21 @@ describe("the district navigator in a real browser", { skip: skipReason }, () =>
     await context.close();
   });
 
-  it("a district with no blocks in the reference list says so, instead of showing 0/0", async () => {
-    const empty = data.features.find((f) => f.kind === "district" && model.districtRollup.get(f.id)!.blocks === 0);
-    if (!empty) return;
+  it("a district the sheet lists no place in says so, instead of showing 0.0 people per place", async () => {
+    const empty = data.features.filter((f) => f.kind === "district" && team.byDistrict.get(f.id)!.places === 0);
+    assert.ok(empty.length > 0, "the Globe's build has districts with no place (Kolkata, Kalimpong)");
     const { page, context } = await open(1920, 1080);
-    const row = page.locator(`${RAIL} [data-district-id="${empty.id}"]`);
-    assert.match((await row.innerText()).replace(/\s+/g, " "), /none/);
-    assert.match(await row.innerText(), /^[^\d]*$/, "no 0/0");
+    for (const district of empty) {
+      const row = page.locator(`${RAIL} [data-district-id="${district.id}"]`);
+      assert.match(flat(await row.innerText()), /no places/);
+      assert.match(await row.innerText(), /^[^\d]*$/, "no 0.0");
+    }
+    // Opening one, the summary says so too and draws no band bar.
+    await page.locator(`${RAIL} [data-district-id="${empty[0].id}"]`).click();
+    await page.waitForFunction(() => document.querySelector('[data-testid="geo-map"]')?.getAttribute("data-level") === "district");
+    const summary = page.locator('[data-testid="navigator-summary"]');
+    assert.match(await summary.innerText(), /The sheet lists no place here\./);
+    assert.equal(await summary.getByTestId("band-bar").count(), 0);
     await context.close();
   });
 

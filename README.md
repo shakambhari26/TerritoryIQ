@@ -37,7 +37,7 @@ npm run dev           # http://127.0.0.1:3000  (bound to this machine only)
 
 | Script | Purpose |
 | --- | --- |
-| `npm run dev` | Dev server, bound to `127.0.0.1` only |
+| `npm run dev` | Dev server, bound to `127.0.0.1` only. Also starts the local Visit Intelligence service when `VISIT_INTEL_URL` is a loopback address and nothing answers there yet (see `scripts/dev.mjs`; `VISIT_INTEL_AUTOSTART=0` turns it off) |
 | `npm run build` | Production build |
 | `npm run start` | Serve the production build, bound to `127.0.0.1` only |
 | `npm run lint` | ESLint |

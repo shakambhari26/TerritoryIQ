@@ -2,10 +2,8 @@
 
 import { useCallback, useEffect, useId, useMemo, useState, useSyncExternalStore } from "react";
 import { MapWorkspace } from "@/components/dashboard/MapWorkspace";
-import { addChange, removeLastChange, useLocalChanges } from "@/features/allocation/overlay-store";
-import { validateChange, type Change } from "@/features/allocation/overlay";
 import { cn } from "@/lib/cn";
-import { ALLOCATION_STATE_LABEL, type AllocationState, type BoundaryLayer, type Selection, type TerritoryDataset } from "../types";
+import { formatCount } from "../format";
 import { layerProblem } from "../layer-validation";
 import {
   STATE_NAME,
@@ -18,23 +16,25 @@ import {
   type Crumb,
   type MapAction,
 } from "../map-level";
-import { type MapLayerMode } from "../map-style";
+import { placeFill } from "../map-style";
 import { buildModel } from "../model";
+import { BAND_WORDS, teamPeople } from "../people";
+import { districtQuality } from "../quality";
 import { pinSetFor, pinsFor, type PinAnchor } from "../representatives";
-import { blockQuality, districtQuality } from "../quality";
 import { buildSearchIndex, type SearchHit } from "../search";
 import { parseSelectionHash, selectionForFeature, selectionToHash } from "../selection";
+import type { BoundaryLayer, Selection, TerritoryDataset } from "../types";
 import { AreaList } from "./AreaList";
 import { DetailsPanel } from "./DetailsPanel";
 import { DistrictNavigator, type NavigatorPins } from "./DistrictNavigator";
 import { GeoMap, type LayerLoad } from "./GeoMap";
-import { LocalChangesBar } from "./LocalChangesBar";
 import { MapKpiStrip } from "./MapKpiStrip";
 import { MapLegend } from "./MapLegend";
 import { MapToolbar } from "./MapToolbar";
 import { RAIL_SHOWS_PANEL_CLOSED, RAIL_SHOWS_PANEL_OPEN } from "./layout-classes";
 
-const LAYER_URL = "/geo/boundaries.json";
+/** The Globe's own validated outlines, so both maps draw exactly the same places. */
+const LAYER_URL = "/geo/globe-boundaries.json";
 
 // ---- selection lives in the URL hash so a view can be shared and reloaded ----
 
@@ -65,7 +65,7 @@ function useBoundaryLayer(dataset: TerritoryDataset): LayerLoad {
         const problem = layerProblem(data, known);
         setLoad(
           problem
-            ? { status: "unavailable", reason: `The boundary file was refused: ${problem}` }
+            ? { status: "unavailable", reason: `The outline file was refused: ${problem}` }
             : { status: "ready", layer: data as BoundaryLayer },
         );
       })
@@ -74,7 +74,7 @@ function useBoundaryLayer(dataset: TerritoryDataset): LayerLoad {
         const detail = error instanceof Error ? error.message : "unknown error";
         setLoad({
           status: "unavailable",
-          reason: `The boundary file ${LAYER_URL} could not be loaded (${detail}). Run "npm run data:fetch-osm" then "npm run data:build". Areas can still be listed and allocated without it.`,
+          reason: `The Globe's outline file ${LAYER_URL} could not be loaded (${detail}). Run "npm run data:build-globe" and restart the server. Places and people can still be listed without it.`,
         });
       });
     return () => controller.abort();
@@ -83,8 +83,8 @@ function useBoundaryLayer(dataset: TerritoryDataset): LayerLoad {
 }
 
 export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
-  const local = useLocalChanges();
-  const model = useMemo(() => buildModel(dataset, local.changes), [dataset, local.changes]);
+  const model = useMemo(() => buildModel(dataset), [dataset]);
+  const team = useMemo(() => teamPeople(dataset), [dataset]);
   const load = useBoundaryLayer(dataset);
   const detailsId = useId();
 
@@ -92,7 +92,6 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
   const shapeIds = useMemo(() => new Set(layer?.shapes.map((s) => s.featureId) ?? []), [layer]);
   const searchIndex = useMemo(() => buildSearchIndex(dataset.features, shapeIds), [dataset, shapeIds]);
 
-  const [layerMode, setLayerMode] = useState<MapLayerMode>("allocation");
   const [detailsOpen, setDetailsOpen] = useState(true);
   const [pinsOn, setPinsOn] = useState(true);
   // The district the pointer or keyboard is on in the navigator; the map outlines it.
@@ -108,7 +107,7 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
   const context = useMemo(() => mapContext(model, selection), [model, selection]);
   const crumbs = useMemo(() => breadcrumbs(model, context), [model, context]);
 
-  // A change of geographic context moves the map to it. Moving between blocks of one district does not.
+  // A change of geographic context moves the map to it. Moving between places of one district does not.
   const [revealToken, setRevealToken] = useState(0);
   const reveal = useCallback(() => setRevealToken((n) => n + 1), []);
   // A hash changed from outside (address bar, back button, a shared link) also moves the map.
@@ -132,15 +131,6 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
     [select, reveal],
   );
 
-  const submit = useCallback(
-    (change: Change): string[] => {
-      const problems = validateChange(change, model.validation);
-      if (problems.length === 0) addChange(change);
-      return problems;
-    },
-    [model.validation],
-  );
-
   // What the map emphasises for the current selection.
   const { focusId, highlighted, dimOthers } = useMemo(() => {
     const set = new Set<string>();
@@ -151,10 +141,6 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
       if (link.featureId) {
         focus = link.featureId;
         set.add(link.featureId);
-      } else {
-        for (const c of model.crosswalkByUnit.get(selection.id)!.candidates) {
-          if (model.featureById.get(c.featureId)?.kind === "block" && shapeIds.has(c.featureId)) set.add(c.featureId);
-        }
       }
     } else if (selection?.kind === "feature") {
       focus = selection.id;
@@ -169,13 +155,13 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
     return { focusId: focus, highlighted: set, dimOthers: dim };
   }, [selection, model, shapeIds]);
 
-  // Representative pins. Their positions are the boundary layer's own label points (no position is invented), and
-  // only a block with a drawn outline and an effective link from a row can hold one (see representatives.ts).
+  // Representative pins. Their positions are the outline layer's own label points (no position is invented), and
+  // only a place with a drawn outline and a row on it can hold one (see representatives.ts).
   const pinAnchors = useMemo(
     () => new Map<string, PinAnchor>(layer?.shapes.filter((s) => s.anchor && !s.featureId.startsWith("GD-")).map((s) => [s.featureId, s.anchor!]) ?? []),
     [layer],
   );
-  // A selected sales territory shows its own blocks' pins; the state overview shows one ASM pin per territory.
+  // A selected sales territory shows its own places' pins; the state overview shows one ASM pin per territory.
   const territoryBlocks = useMemo(() => (selection?.kind === "territory" ? highlighted : null), [selection, highlighted]);
   const pinSet = useMemo(() => pinSetFor(context, territoryBlocks), [context, territoryBlocks]);
   const allPins = useMemo(() => pinsFor(model, pinAnchors, pinSet), [model, pinAnchors, pinSet]);
@@ -184,35 +170,31 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
   const showUnit = useCallback((unitId: string) => selectAndReveal({ kind: "unit", id: unitId }), [selectAndReveal]);
   const showTerritory = useCallback((territoryId: string) => selectAndReveal({ kind: "territory", id: territoryId }), [selectAndReveal]);
 
-  const stateOf = useCallback(
-    (featureId: string): AllocationState => model.featureAllocation.get(featureId)?.state ?? "missing",
-    [model],
-  );
-  const qualityOf = useCallback((featureId: string) => blockQuality(model, featureId), [model]);
+  // Colour by people, exactly as the Globe does.
+  const blockFill = useCallback((featureId: string) => placeFill(team.byPlace.get(featureId)?.band ?? null), [team]);
+  const bandOf = useCallback((featureId: string) => team.byPlace.get(featureId)?.band.key ?? "none", [team]);
 
   const describe = useCallback(
     (featureId: string) => {
       const feature = model.featureById.get(featureId);
       if (!feature) return { title: featureId, detail: "", brief: "" };
       if (feature.kind === "district") {
-        const blocks = model.districtRollup.get(featureId)?.blocks ?? 0;
-        const count = `${blocks} ${blocks === 1 ? "block" : "blocks"}`;
-        return { title: feature.name, detail: `District · ${STATE_NAME} · ${count}`, brief: `District · ${count}` };
+        const d = team.byDistrict.get(featureId);
+        const places = `${d?.places ?? 0} ${d?.places === 1 ? "place" : "places"}`;
+        const people = `${formatCount(d?.people ?? 0)} people`;
+        return { title: feature.name, detail: `District · ${places} · ${people}`, brief: `${places} · ${people}` };
       }
-      const allocation = model.featureAllocation.get(featureId)!;
+      const p = team.byPlace.get(featureId);
       const district = model.featureById.get(feature.districtId!)?.name ?? "";
-      return {
-        title: feature.name,
-        detail: `Block · ${district} district · ${ALLOCATION_STATE_LABEL[allocation.state]} · provisional outline`,
-        brief: `Block · ${ALLOCATION_STATE_LABEL[allocation.state]}`,
-      };
+      const people = p ? `${p.people} ${p.people === 1 ? "person" : "people"} · ${BAND_WORDS[p.band.key]}` : "Nobody listed";
+      return { title: feature.name, detail: `${district} · ${people}`, brief: people };
     },
-    [model],
+    [model, team],
   );
 
   const onPickDistrict = useCallback((districtId: string) => selectAndReveal({ kind: "feature", id: districtId }), [selectAndReveal]);
   const renderNavigator = (variant: "rail" | "panel") => (
-    <DistrictNavigator model={model} focusedId={context.districtId} pins={navigatorPins} variant={variant} onPick={onPickDistrict} onHover={setNavHover} />
+    <DistrictNavigator model={model} team={team} focusedId={context.districtId} pins={navigatorPins} variant={variant} onPick={onPickDistrict} onHover={setNavHover} />
   );
 
   const onFeatureClick = useCallback((featureId: string) => perform(actionForFeatureClick(model, context, featureId)), [model, context, perform]);
@@ -228,36 +210,27 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
   const districtName = context.districtId ? (model.featureById.get(context.districtId)?.name ?? null) : null;
   const backLabel = context.level === "state" ? null : context.level === "block" ? districtName : STATE_NAME;
 
-  // Block outline coverage of the focused district: what is drawn, and what is missing (never "unallocated").
+  // Outline coverage of the focused district: what is drawn, and what is a dotted gap (never "empty").
   const districtCoverage = useMemo(
     () => (context.districtId ? districtQuality(model, context.districtId, (id) => shapeIds.has(id)) : null),
     [context.districtId, model, shapeIds],
   );
+  const districtTeam = context.districtId ? team.byDistrict.get(context.districtId) : undefined;
 
-  // A selection with no drawn boundary gets an explicit indicator on the map.
+  // A selection with no drawn outline gets an explicit indicator on the map.
   const gapNotice = useMemo(() => {
     if (!layer) return null;
-    if (selection?.kind === "unit") {
-      const link = model.links.get(selection.id)!;
-      if (link.featureId && shapeIds.has(link.featureId)) return null;
-      const unit = model.unitById.get(selection.id)!;
-      const reason = link.featureId
-        ? (model.featureById.get(link.featureId)?.boundaryGap ?? "no outline in the layer")
-        : model.crosswalkByUnit.get(selection.id)!.reason;
-      return `“${unit.blockLabel.trim()}” has no boundary on this map. ${reason}`;
-    }
-    if (selection?.kind === "feature" && !shapeIds.has(selection.id)) {
-      const feature = model.featureById.get(selection.id);
-      if (feature) return `${feature.name} has no boundary on this map. ${feature.boundaryGap ?? "No outline in the layer."}`;
-    }
-    return null;
+    const featureId = selection?.kind === "unit" ? model.links.get(selection.id)?.featureId : selection?.kind === "feature" ? selection.id : null;
+    if (!featureId || shapeIds.has(featureId)) return null;
+    const feature = model.featureById.get(featureId);
+    return feature ? `${feature.name} has no outline on this map. ${feature.boundaryGap ?? ""} Its people are listed in the details.` : null;
   }, [layer, selection, model, shapeIds]);
 
   const announcement = useMemo(() => {
     const where = context.level === "state" ? STATE_NAME : crumbs.map((c) => c.label).join(", ");
     if (!selection) return `Nothing selected. Map at ${where}.`;
-    if (selection.kind === "unit") return `Selected row ${model.unitById.get(selection.id)?.blockLabel.trim()}. Map at ${where}.`;
-    if (selection.kind === "feature") return `Selected official unit ${model.featureById.get(selection.id)?.name}. Map at ${where}.`;
+    if (selection.kind === "unit") return `Selected sheet row ${model.unitById.get(selection.id)?.blockLabel.trim()}. Map at ${where}.`;
+    if (selection.kind === "feature") return `Selected ${model.featureById.get(selection.id)?.name}. Map at ${where}.`;
     return `Selected sales territory ${model.territoryById.get(selection.id)?.label}.`;
   }, [selection, model, context.level, crumbs]);
 
@@ -266,6 +239,7 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
     requestAnimationFrame(() => document.getElementById(detailsId)?.scrollIntoView({ behavior: "smooth", block: "start" }));
   };
 
+  const s = team.summary;
   return (
     <div className="mt-3 space-y-4" data-testid="workspace">
       <p role="status" className="sr-only">
@@ -280,7 +254,7 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
               <aside
                 aria-label="District navigator"
                 data-testid="district-rail"
-                className={cn("hidden w-64 shrink-0 flex-col overflow-hidden rounded-xl bg-surface", detailsOpen ? RAIL_SHOWS_PANEL_OPEN : RAIL_SHOWS_PANEL_CLOSED)}
+                className={cn("hidden w-64 shrink-0 flex-col overflow-hidden rounded-2xl bg-surface ring-1 ring-line/70", detailsOpen ? RAIL_SHOWS_PANEL_OPEN : RAIL_SHOWS_PANEL_CLOSED)}
               >
                 {renderNavigator("rail")}
               </aside>
@@ -292,8 +266,6 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
                 backLabel={backLabel}
                 onBack={onBack}
                 onCrumb={onCrumb}
-                layerMode={layerMode}
-                onLayerMode={setLayerMode}
                 searchIndex={searchIndex}
                 districtName={districtName}
                 onSearchPick={onSearchPick}
@@ -309,31 +281,29 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
               layer ? (
                 <>
                   {/* One line is always here, so the map is the same size whatever is selected: the hint at the state
-                      level, the district's outline coverage inside a district. */}
+                      level, the district's people and outlines inside a district. */}
                   {context.level === "state" ? (
                     mapTouched || selection !== null ? (
                       <p data-testid="map-summary">
-                        {STATE_NAME}: {model.summary.blocks.withBoundary} of {model.summary.blocks.total} blocks in the reference list and {model.summary.districts.withBoundary} of {model.summary.districts.total} districts have provisional outlines.
+                        <strong className="font-semibold text-ink">
+                          {STATE_NAME}: {formatCount(s.people)} people in {formatCount(s.places)} places.
+                        </strong>{" "}
+                        {formatCount(s.byBand.low)} places have only 1–2 people (red): hire there first.
                       </p>
                     ) : (
-                      <p data-testid="map-hint">Click a district to open its blocks. Scroll or use + and − to zoom.</p>
+                      <p data-testid="map-hint">Red means few people: hire there. Click a district to see its places, then a place to see who works there.</p>
                     )
-                  ) : districtCoverage ? (
+                  ) : districtTeam && districtCoverage ? (
                     <p data-testid="map-district-coverage">
-                      {districtCoverage.blocks === 0 ? (
-                        <>
-                          <strong className="font-semibold text-ink">No block outlines.</strong> The LGD lists no development blocks for {districtName}; urban wards are not in the data, so none are drawn.
-                        </>
-                      ) : (
-                        <>
-                          <strong className="font-semibold text-ink">
-                            {districtCoverage.outlined} of {districtCoverage.blocks} block outlines.
-                          </strong>{" "}
-                          {districtCoverage.withoutOutline.length > 0
-                            ? `${districtCoverage.withoutOutline.length} without an outline show as dotted gaps: missing geography, not unallocated.`
-                            : "Every block in the reference list here has a provisional outline."}
-                        </>
-                      )}
+                      <strong className="font-semibold text-ink">
+                        {districtName}: {districtTeam.places} {districtTeam.places === 1 ? "place" : "places"}
+                        {districtTeam.average !== null ? `, ${districtTeam.average.toFixed(1)} people per place` : ""}.
+                      </strong>{" "}
+                      {formatCount(districtTeam.people)} different people work here.{" "}
+                      {districtTeam.hireHere > 0 ? `${districtTeam.hireHere} ${districtTeam.hireHere === 1 ? "place has" : "places have"} only 1–2 people. ` : "No place here has only 1–2 people. "}
+                      {districtCoverage.withoutOutline.length > 0
+                        ? `${districtCoverage.withoutOutline.length} without an outline ${districtCoverage.withoutOutline.length === 1 ? "shows" : "show"} as a dotted gap.`
+                        : ""}
                     </p>
                   ) : null}
                   {gapNotice ? (
@@ -344,27 +314,27 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
                 </>
               ) : undefined
             }
-            kpis={<MapKpiStrip summary={model.summary} territories={dataset.salesTerritories.length} />}
+            kpis={<MapKpiStrip summary={s} drawnPlaces={model.summary.blocks.withBoundary} />}
             footer={
               <>
                 {selection ? (
                   <button
                     type="button"
                     onClick={openDetails}
-                    className="mb-1.5 inline-flex h-8 items-center rounded-lg border border-line-strong bg-surface px-3 text-xs font-medium text-ink hover:bg-surface-muted lg:hidden"
+                    className="mb-1.5 inline-flex h-8 items-center rounded-lg bg-primary px-3 text-xs font-semibold text-white shadow-[0_6px_14px_-8px_rgb(37_99_235/0.9)] hover:bg-primary-hover lg:hidden"
                   >
                     Details ↓
                   </button>
                 ) : null}
                 <MapLegend
-                meta={layer?.meta ?? null}
-                pins={layer && pins.length > 0 ? { kind: pinSet.mode === "territory" ? "territory" : "block", count: pins.length } : null}
-                coverage={{
-                  districtsDrawn: model.summary.districts.withBoundary,
-                  districtsTotal: model.summary.districts.total,
-                  blocksDrawn: model.summary.blocks.withBoundary,
-                  blocksTotal: model.summary.blocks.total,
-                }}
+                  meta={layer?.meta ?? null}
+                  pins={layer && pins.length > 0 ? { kind: pinSet.mode === "territory" ? "territory" : "block", count: pins.length } : null}
+                  coverage={{
+                    districtsDrawn: model.summary.districts.withBoundary,
+                    districtsTotal: model.summary.districts.total,
+                    blocksDrawn: model.summary.blocks.withBoundary,
+                    blocksTotal: model.summary.blocks.total,
+                  }}
                 />
               </>
             }
@@ -373,9 +343,8 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
               load={load}
               model={model}
               context={context}
-              layerMode={layerMode}
-              stateOf={stateOf}
-              qualityOf={qualityOf}
+              blockFill={blockFill}
+              bandOf={bandOf}
               highlighted={highlighted}
               focusId={focusId}
               selectionKey={selectionToHash(selection)}
@@ -396,42 +365,22 @@ export function Workspace({ dataset }: { dataset: TerritoryDataset }) {
               <p
                 role="status"
                 data-testid="map-provisional"
-                className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-surface px-2.5 py-1 text-[0.6875rem] font-semibold leading-4 text-warn-ink shadow-float ring-1 ring-warn-line"
+                className="pointer-events-none absolute left-3 top-3 z-10 rounded-full bg-white/95 px-2.5 py-1 text-[0.6875rem] font-semibold leading-4 text-warn-ink shadow-float ring-1 ring-warn-line"
               >
                 Provisional boundaries
               </p>
             ) : null}
-
           </MapWorkspace>
         </div>
 
-        <div id={detailsId} className={cn("min-w-0 scroll-mt-20 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start", !detailsOpen && "hidden")}>
-          <div className="lg:rounded-card">
-            <DetailsPanel
-              model={model}
-              selection={selection}
-              shapeIds={shapeIds}
-              layerReady={load.status === "ready"}
-              changes={local.changes}
-              onSelect={selectAndReveal}
-              submit={submit}
-              onUndoLast={removeLastChange}
-              districtList={renderNavigator("panel")}
-            />
-          </div>
+        <div id={detailsId} className={cn("min-w-0 scroll-mt-20 lg:sticky lg:top-7 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start", !detailsOpen && "hidden")}>
+          <DetailsPanel model={model} team={team} selection={selection} shapeIds={shapeIds} layerReady={load.status === "ready"} onSelect={selectAndReveal} districtList={renderNavigator("panel")} />
         </div>
 
         <div className="min-w-0 lg:col-start-1 lg:row-start-2">
-          <AreaList model={model} selection={selection} shapeIds={shapeIds} layerReady={load.status === "ready"} onSelect={selectAndReveal} />
+          <AreaList model={model} team={team} selection={selection} shapeIds={shapeIds} layerReady={load.status === "ready"} onSelect={selectAndReveal} />
         </div>
       </div>
-
-      <LocalChangesBar
-        count={local.changes.length}
-        persistent={local.persistent}
-        rejected={model.rejectedChanges}
-        storedProblem={local.problem}
-      />
     </div>
   );
 }
