@@ -137,6 +137,36 @@ describe("dealer lens: one district's names, on demand", () => {
   });
 });
 
+describe("dealer lens: partner type (Dealer, Distributor, ...)", () => {
+  it("a sheet with no type column makes every row the lens's default type, counted in the manifest", () => {
+    const manifest = projectNetwork(built(), places(), team());
+    assert.deepEqual(manifest.meta.types, { Dealer: manifest.meta.counts.total });
+    const payload = lookupNetwork(built(), places(), team(), "GD-1");
+    assert.ok(payload && payload.scope === "district");
+    assert.ok([...payload.places.flatMap((p) => p.entities), ...payload.toConfirm].every((e) => e.type === "Dealer"));
+  });
+
+  it("a row with its own type keeps it, and the counts split by type", () => {
+    const mixed = built();
+    mixed.placements[0].entities[0].type = "Distributor";
+    const manifest = projectNetwork(mixed, places(), team(), "Dealer");
+    assert.equal(manifest.meta.types.Distributor, 1);
+    assert.equal(manifest.meta.types.Dealer, manifest.meta.counts.total - 1);
+    const payload = lookupNetwork(mixed, places(), team(), mixed.placements[0].districtId, "Dealer");
+    assert.ok(payload && payload.scope === "district");
+    const row = payload.places.flatMap((p) => p.entities).find((e) => e.id === mixed.placements[0].entities[0].id);
+    assert.equal(row?.type, "Distributor");
+  });
+
+  it("the browser refuses an answer whose rows have no type", () => {
+    const manifest = projectNetwork(built(), places(), team());
+    const answer = JSON.parse(JSON.stringify({ districtId: "GD-1", data: lookupNetwork(built(), places(), team(), "GD-1") }));
+    assert.ok(parseNetworkPayload(answer, "GD-1", manifest, "WB"));
+    delete answer.data.places[0].entities[0].type;
+    assert.equal(parseNetworkPayload(answer, "GD-1", manifest, "WB"), null);
+  });
+});
+
 describe("dealer lens: the month filter", () => {
   const manifest = projectNetwork(built(), places(), team());
 

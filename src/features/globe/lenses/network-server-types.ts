@@ -20,6 +20,8 @@ export interface BuiltEntity {
   employee: string | null;
   sheetDistrict: string;
   sheetBlock: string;
+  /** "Dealer", "Distributor", ... when the sheet has a type column; absent means the lens's default type. */
+  type?: string;
 }
 
 export interface BuiltPlacement {

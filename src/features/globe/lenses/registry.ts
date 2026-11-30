@@ -40,6 +40,13 @@ export interface NetworkLens extends LensBase {
   employeeLabel: string;
   /** Pin colour on the map for one entity. */
   pinColour: string;
+  /**
+   * The partner type when the sheet has no type column ("Dealer" for the West Bengal dealer sheet). A sheet that mixes
+   * types (dealers and distributors, later influencers) gives each row its own `type` in the built file instead.
+   */
+  defaultType: string;
+  /** Tag and pin colour per partner type; anything else is grey. */
+  typeColours: Record<string, string>;
 }
 
 /**
@@ -54,6 +61,9 @@ export interface CustomerLens extends LensBase {
 }
 
 export type Lens = TeamLens | NetworkLens | CustomerLens;
+
+/** One colour per partner type, the same in every lens, so a dealer looks the same in West Bengal and across India. */
+export const PARTNER_TYPE_COLOURS: Record<string, string> = { Dealer: "#5b21b6", Distributor: "#0f766e" };
 
 export const SALES_LENS: TeamLens = {
   id: "sales",
@@ -73,6 +83,8 @@ export const DEALER_LENS: NetworkLens = {
   noun: { one: "trade partner", many: "trade partners" },
   employeeLabel: "Primary sales",
   pinColour: "#5b21b6",
+  defaultType: "Dealer",
+  typeColours: PARTNER_TYPE_COLOURS,
 };
 
 export const CUSTOMER_LENS: CustomerLens = {
@@ -82,7 +94,7 @@ export const CUSTOMER_LENS: CustomerLens = {
   question: "Where the dealers and distributors are across India.",
   colourHint: "Darker means more trade partners.",
   noun: { one: "trade partner", many: "trade partners" },
-  typeColours: { Dealer: "#5b21b6", Distributor: "#0f766e" },
+  typeColours: PARTNER_TYPE_COLOURS,
 };
 
 export const OTHER_TYPE_COLOUR = "#64748b";

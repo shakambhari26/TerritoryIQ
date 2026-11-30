@@ -52,6 +52,8 @@ export interface NetworkManifest {
     /** Financial years in the sheet, e.g. ["2026-27"]. */
     fy: string[];
     fileName: string;
+    /** Entities per partner type ("Dealer", "Distributor", ...). */
+    types: Record<string, number>;
     counts: {
       total: number;
       onPlaces: number;
@@ -77,6 +79,8 @@ export type TeamLink = "here" | "elsewhere" | "not-in-team";
 export interface NetworkEntity {
   id: string;
   name: string;
+  /** "Dealer", "Distributor", ...: the sheet's type, or the lens's default when the sheet has none. */
+  type: string;
   volume: number | null;
   monthly: number[] | null;
   employee: { name: string; link: TeamLink } | null;

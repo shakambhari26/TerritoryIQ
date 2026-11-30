@@ -60,17 +60,23 @@ async function team(): Promise<TeamIndex> {
   return teamCache.index;
 }
 
+/** The partner type of a row whose sheet has no type column ("Dealer" for the dealer sheet). */
+function defaultTypeOf(id: LensId): string {
+  const lens = lensById(id);
+  return lens.kind === "network" ? lens.defaultType : "Dealer";
+}
+
 /** The lens's counts for the page, or null when it has not been built. `places` is the sales manifest the page shows. */
 export async function getNetworkManifest(id: LensId, places: GlobeManifest): Promise<NetworkManifest | null> {
   const built = await loadBuilt(id);
-  return built ? projectNetwork(built, places, await team()) : null;
+  return built ? projectNetwork(built, places, await team(), defaultTypeOf(id)) : null;
 }
 
 /** One district's names, or the state's people summary for the state ID; null for an unknown ID or when not built. */
 export async function getNetworkLookup(id: LensId, placeOrStateId: string): Promise<NetworkPayload | null> {
   const [built, places] = await Promise.all([loadBuilt(id), getGlobeManifest()]);
   if (!built || !places) return null;
-  return lookupNetwork(built, places, await team(), placeOrStateId);
+  return lookupNetwork(built, places, await team(), placeOrStateId, defaultTypeOf(id));
 }
 
 export async function networkAvailable(id: LensId): Promise<boolean> {

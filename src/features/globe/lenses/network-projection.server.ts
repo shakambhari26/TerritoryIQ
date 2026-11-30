@@ -12,6 +12,7 @@
 import type { BuiltEntity, BuiltNetwork } from "./network-server-types.ts";
 import type { HeldEntity, NetworkDistrict, NetworkEntity, NetworkManifest, NetworkPayload, NetworkPerson, TeamLink } from "./network-types.ts";
 import type { GlobeManifest } from "../types.ts";
+import { DEALER_LENS } from "./registry.ts";
 
 /**
  * Who is in the team in force, and where: lower-cased name → their name, roles, and the place IDs they work in. Built
@@ -63,7 +64,10 @@ function sumMonths(entities: ReadonlyArray<{ monthly: number[] | null }>, months
   return out.map(round);
 }
 
-export function projectNetwork(built: BuiltNetwork, places: GlobeManifest, team: TeamIndex): NetworkManifest {
+/** The partner type of one built entity: its own, or the lens default when the sheet has no type column. */
+const typeOf = (e: BuiltEntity, defaultType: string) => e.type?.trim() || defaultType;
+
+export function projectNetwork(built: BuiltNetwork, places: GlobeManifest, team: TeamIndex, defaultType: string = DEALER_LENS.defaultType): NetworkManifest {
   const { placed, held, hasVolume, months } = normalise(built, places);
   const sum = (entities: readonly BuiltEntity[]) => (hasVolume ? round(entities.reduce((n, e) => n + (e.volume ?? 0), 0)) : null);
   const monthly = (entities: readonly BuiltEntity[]) => sumMonths(entities, months);
@@ -103,6 +107,8 @@ export function projectNetwork(built: BuiltNetwork, places: GlobeManifest, team:
   employees.peopleNotInTeam = [...names.values()].filter((v) => !v).length;
 
   const all = [...placed.flatMap((p) => p.entities), ...held.flatMap((h) => h.entities)];
+  const types: Record<string, number> = {};
+  for (const e of all) types[typeOf(e, defaultType)] = (types[typeOf(e, defaultType)] ?? 0) + 1;
   const coveredPlaces = new Set(onPlaces.map((p) => p.placeId)).size;
   return {
     lens: built.meta.lens,
@@ -112,6 +118,7 @@ export function projectNetwork(built: BuiltNetwork, places: GlobeManifest, team:
       months: [...built.meta.sheet.months],
       fy: [...built.meta.sheet.fy],
       fileName: built.meta.sheet.fileName,
+      types,
       counts: {
         total: all.length,
         onPlaces: onPlaces.reduce((n, p) => n + p.entities.length, 0),
@@ -137,7 +144,7 @@ export function projectNetwork(built: BuiltNetwork, places: GlobeManifest, team:
  * The names for one district (`districtId`), or the state's people summary and every block still to confirm
  * (`stateId`). Null for an ID that is neither. Entities are copied field by field.
  */
-export function lookupNetwork(built: BuiltNetwork, places: GlobeManifest, team: TeamIndex, id: string): NetworkPayload | null {
+export function lookupNetwork(built: BuiltNetwork, places: GlobeManifest, team: TeamIndex, id: string, defaultType: string = DEALER_LENS.defaultType): NetworkPayload | null {
   const isState = id === places.state.id;
   if (!isState && !places.districts.some((d) => d.id === id)) return null;
   const { placed, held, hasVolume, months } = normalise(built, places);
@@ -150,6 +157,7 @@ export function lookupNetwork(built: BuiltNetwork, places: GlobeManifest, team: 
     return {
       id: e.id,
       name: e.name,
+      type: typeOf(e, defaultType),
       volume: hasVolume ? e.volume : null,
       monthly: months && e.monthly ? [...e.monthly] : null,
       employee: e.employee && link ? { name: team.get(e.employee.toLowerCase())?.name ?? e.employee, link } : null,

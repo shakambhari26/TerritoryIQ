@@ -7,7 +7,8 @@ import type { Lookup } from "../../components/TeamSection";
 import type { GlobeManifest, Level, ManifestBlock, ManifestDistrict } from "../../types";
 import { countBand, countsByPlace, coverageBand, formatVolume, isTown, percent } from "../network-paint";
 import type { NetworkEntity, NetworkManifest, NetworkPayload, NetworkPerson, TeamLink } from "../network-types";
-import { plural, type LensId, type NetworkLens } from "../registry";
+import { typeLine } from "../customer-paint";
+import { OTHER_TYPE_COLOUR, plural, type LensId, type NetworkLens } from "../registry";
 import { ShopPin } from "./NetworkGuide";
 
 /**
@@ -63,13 +64,28 @@ export function LinkBadge({ link }: { link: TeamLink }) {
   return <span className={cn("inline-block rounded-full px-1.5 py-px text-[0.625rem] font-semibold leading-4", LINK_TEXT[link].className)}>{LINK_TEXT[link].text}</span>;
 }
 
+/** The tag and pin colour of a partner type ("Dealer", "Distributor", ...); grey for a type the lens has no colour for. */
+export const partnerColour = (lens: NetworkLens, type: string) => lens.typeColours[type] ?? OTHER_TYPE_COLOUR;
+
+export function TypeTag({ type, colour }: { type: string; colour: string }) {
+  return (
+    <span className="shrink-0 rounded-full px-1.5 text-[0.625rem] font-semibold leading-4 text-white" style={{ backgroundColor: colour }} data-testid="partner-type">
+      {type}
+    </span>
+  );
+}
+
 function EntityRow({ entity, lens, period, showSheetBlock, reason }: { entity: NetworkEntity; lens: NetworkLens; period: string | null; showSheetBlock?: string | null; reason?: string }) {
+  const colour = partnerColour(lens, entity.type);
   return (
     <li className="flex items-start gap-2 py-1.5" data-entity={entity.id}>
-      <ShopPin colour={lens.pinColour} size={16} />
+      <ShopPin colour={colour} size={16} />
       <div className="min-w-0 flex-1 leading-5">
         <p className="flex items-baseline justify-between gap-2">
-          <span className="min-w-0 text-sm font-medium text-ink">{entity.name}</span>
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+            <span className="min-w-0 text-sm font-medium text-ink">{entity.name}</span>
+            <TypeTag type={entity.type} colour={colour} />
+          </span>
           {entity.volume !== null ? (
             <span className="shrink-0 text-xs tabular-nums text-ink-muted" title={period ? `${period} sales` : undefined}>
               {formatVolume(entity.volume)}
@@ -179,6 +195,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
           <h2 className="text-xl font-semibold tracking-tight text-ink">West Bengal {lens.noun.one} network</h2>
           <p className="text-ink-muted">
             {n(c.total)}
+            {Object.keys(network.meta.types).length ? ` (${typeLine(network.meta.types)})` : ""}
             {network.meta.fy.length ? ` · FY ${network.meta.fy.join(", ")}` : ""}. Red blocks have no {lens.noun.one} yet.
           </p>
         </div>

@@ -20,14 +20,14 @@ const isVolume = (v: unknown) => v === null || (typeof v === "number" && Number.
 const isMonthly = (v: unknown, months: number) => v === null || (Array.isArray(v) && months > 0 && v.length === months && v.every((x) => typeof x === "number" && Number.isFinite(x)));
 
 function entityOk(v: unknown, months: number): v is NetworkEntity {
-  if (!isObject(v) || !exact(v, ["id", "name", "volume", "monthly", "employee", "sheetBlock"])) return false;
-  if (!isText(v.id, 32) || !isText(v.name) || !isVolume(v.volume) || !isMonthly(v.monthly, months) || !isText(v.sheetBlock)) return false;
+  if (!isObject(v) || !exact(v, ["id", "name", "type", "volume", "monthly", "employee", "sheetBlock"])) return false;
+  if (!isText(v.id, 32) || !isText(v.name) || !isText(v.type, 40) || !isVolume(v.volume) || !isMonthly(v.monthly, months) || !isText(v.sheetBlock)) return false;
   if (v.employee === null) return true;
   return isObject(v.employee) && exact(v.employee, ["name", "link"]) && isText(v.employee.name) && LINKS.includes(v.employee.link as TeamLink);
 }
 
 function heldOk(v: unknown, districtId: string | null, months: number): v is HeldEntity {
-  if (!isObject(v) || !exact(v, ["id", "name", "volume", "monthly", "employee", "sheetBlock", "districtId", "reason"])) return false;
+  if (!isObject(v) || !exact(v, ["id", "name", "type", "volume", "monthly", "employee", "sheetBlock", "districtId", "reason"])) return false;
   const { districtId: d, reason, ...rest } = v;
   return entityOk(rest, months) && typeof d === "string" && NETWORK_SCOPE_PATTERN.test(d) && (districtId === null || d === districtId) && isText(reason, 400);
 }
