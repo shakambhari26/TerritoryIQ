@@ -18,6 +18,13 @@ const PUBLIC_PATHS = new Set(["/login", "/logout", "/icon.svg", "/sso"]);
 const REPLY_LINK = /^\/r\/[A-Za-z0-9_-]{20,64}$/;
 
 /**
+ * The visit debrief (src/features/debrief). A rep's debrief page /d?t=<token> and the routes it calls, where the token in
+ * the body is the key (request.server.ts: openDebrief); and Frontier's server-to-server API under /api/debrief/v1/,
+ * which checks DEBRIEF_API_KEY itself. Head office's /debrief pages and /api/debrief/demo stay behind the session.
+ */
+const DEBRIEF_API = /^\/api\/debrief\/(rep\/(answer|speak|save)|v1\/visits(\/[A-Za-z0-9_.:-]{1,64})?)$/;
+
+/**
  * Runs for every path, including static assets, because the pages embed the workbook data and the boundary layer is
  * served by a route. No matcher, on purpose.
  *
@@ -43,7 +50,7 @@ export function proxy(request: NextRequest) {
   }
 
   const { pathname, search } = request.nextUrl;
-  if (PUBLIC_PATHS.has(pathname) || REPLY_LINK.test(pathname)) return NextResponse.next();
+  if (PUBLIC_PATHS.has(pathname) || REPLY_LINK.test(pathname) || pathname === "/d" || DEBRIEF_API.test(pathname)) return NextResponse.next();
   if (isRequestAuthorized(request.headers, mode)) return NextResponse.next();
 
   if ((request.method === "GET" || request.method === "HEAD") && !pathname.startsWith("/api/")) {

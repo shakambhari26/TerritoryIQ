@@ -58,6 +58,10 @@ const nextConfig: NextConfig = {
       { source: "/visit-insights/:path*", headers: PRIVATE_NO_STORE },
       // A rep's reply link: one head-office message and its to-dos.
       { source: "/r/:path*", headers: PRIVATE_NO_STORE },
+      // Visit debriefs: a rep's link (/d?t=<token>) and head office's pages, with names and answers.
+      { source: "/d", headers: PRIVATE_NO_STORE },
+      { source: "/debrief", headers: PRIVATE_NO_STORE },
+      { source: "/debrief/:path*", headers: PRIVATE_NO_STORE },
       { source: "/geo/:path*", headers: PRIVATE_NO_STORE },
       { source: "/api/:path*", headers: PRIVATE_NO_STORE },
     ];

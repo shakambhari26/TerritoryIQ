@@ -49,6 +49,12 @@ export const NAV_ICONS: Record<string, (props: { className?: string }) => ReactN
       <path d="M8 9.5h8M8 12.5h5" />
     </Icon>
   ),
+  "Visit Debrief": (p) => (
+    <Icon {...p}>
+      <rect x="9" y="3.5" width="6" height="10" rx="3" />
+      <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3M9 20.5h6" />
+    </Icon>
+  ),
   Allocation: (p) => (
     <Icon {...p}>
       <path d="M12 3.5v8.5h8.5" />

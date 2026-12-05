@@ -41,6 +41,10 @@ const ALLOWED: AllowedFetch[] = [
   { file: "src/features/globe/team-clients/people.ts", url: "/api/globe/team/people", constant: "PEOPLE_URL" },
   { file: "src/features/globe/team-clients/change.ts", url: "/api/globe/team/change", constant: "CHANGE_URL", method: "POST", bodyKey: "change" },
   { file: "src/features/globe/team-clients/restore.ts", url: "/api/globe/team/restore", constant: "RESTORE_URL", method: "POST", bodyKey: "versionId" },
+  // The visit debrief (a rep's link): one answer to read (recording or typed), a spoken question, and saving/submitting.
+  { file: "src/features/debrief/clients/answer.ts", url: "/api/debrief/rep/answer", constant: "ANSWER_URL", method: "POST", bodyKey: "answer" },
+  { file: "src/features/debrief/clients/speak.ts", url: "/api/debrief/rep/speak", constant: "SPEECH_URL", method: "POST", bodyKey: "speech" },
+  { file: "src/features/debrief/clients/save.ts", url: "/api/debrief/rep/save", constant: "SAVE_URL", method: "POST", bodyKey: "debrief" },
 ];
 
 function* files(directory: string): Generator<string> {

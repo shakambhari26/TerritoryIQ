@@ -6,11 +6,13 @@ For the Frontier IT team. There are two independent connections:
 |---|---|---|
 | **A. Send visits** | Posts each sales visit (with its transcript) to our API | Each visit is classified (order, complaint, competitor risk…) for head office |
 | **B. Analytics tab** | Opens TerritoryIQ inside Frontier with a signed sign-in link | Users see the globe, market overview and visit insights without a second login |
+| **C. Visit debrief** | When a rep finishes a visit, reports it and opens the link it gets back | The AI asks the rep that visit type's questions by voice (English, Hindi or Bengali); the answers come back as text |
 
 Two secrets are sent **separately** (not in this document):
 
 - `VISIT_INTEL_INGEST_KEY`, for A
 - `FRONTIER_SSO_SECRET`, for B
+- `DEBRIEF_API_KEY`, for C
 
 Keep both on Frontier's **server** only, never in the mobile app or in browser code.
 
@@ -190,9 +192,107 @@ If the link is invalid or expired, the user sees "This sign-in link is not valid
 
 ---
 
+## C. Visit debrief
+
+When a rep taps **Finish visit**, the AI asks the rep a short fixed set of questions about the visit. The set depends on whom the rep visited:
+
+- IHB: 8 questions
+- Influencer (mason, contractor or engineer): 6
+- Prospective counter: 6
+- Existing dealer or retailer: 7
+
+The AI reads each question out loud, and the rep answers by speaking, tapping or typing, in English, Hindi or Bengali. Each answer is shown back to the rep to confirm. Only text is kept. **No audio is stored**, by Frontier or by us.
+
+### 1. Report the finished visit (Frontier's server to ours)
+
+```
+POST https://<territoryiq>/api/debrief/v1/visits
+X-API-Key: <DEBRIEF_API_KEY>
+Content-Type: application/json
+
+{
+  "visit_id": "1042",
+  "rep_id": "25",
+  "rep_name": "Amit Sharma",
+  "customer_name": "M/S Kumar Enterprises",
+  "contact_person": "Ramesh Kumar",
+  "location": "Barasat",
+  "contact_no": "9830012345",
+  "visit_type": "Dealer",
+  "visit_at": "2026-12-05T11:15:00+05:30"
+}
+```
+
+**Field rules:**
+
+- `visit_id`, `rep_name` and `customer_name` are required.
+- `rep_name` and `customer_name` must be written exactly as in `get-visit-remarks` (`mo_name` and `firm_name`). We use those names to show the customer's and the rep's past visits next to the debrief.
+- `visit_type` is the same value as `type` in `get-visit-remarks`. It picks the questions:
+
+  | `visit_type` | Questions asked |
+  |---|---|
+  | `IHB`, `New IHB` | IHB |
+  | `Mason`, `Contractor`, `Engineer` (and their `New` forms) | Influencer |
+  | `New Dealer`, `New Retailer` | Prospective counter |
+  | `Dealer`, `Retailer` | Existing dealer or retailer |
+
+  An unknown type is fine: the rep picks.
+
+**The response** is `201` the first time and `200` if the same `visit_id` is sent again. A retry never makes a second debrief.
+
+```
+{ "id": 17, "visit_id": "1042", "status": "pending",
+  "url": "https://<territoryiq>/d?t=<one-time key>", "expires_at": "...", ... }
+```
+
+### 2. Open the link for the rep
+
+Open `url` in a **WebView** right after the visit. The page has its own language choice, so nothing else needs to be sent. Each link opens only this one debrief, and it works for 7 days or until the rep submits.
+
+**WebView settings:**
+
+- **JavaScript:** on.
+- **Microphone permission:** grant it. On Android, `RECORD_AUDIO` plus `onPermissionRequest` → grant `RESOURCE_AUDIO_CAPTURE`. On iOS, `NSMicrophoneUsageDescription`.
+- **Media playback without a tap:** allow it, so the questions can be read aloud.
+
+If the microphone is refused, the rep can still tap or type every answer.
+
+**Closing the WebView.** When the rep submits, the page posts the message `{"type":"territoryiq:debrief-submitted"}`. It sends it through `window.ReactNativeWebView.postMessage` if that exists, and otherwise through `window.parent.postMessage`. Close the WebView when you receive it.
+
+### 3. Read the answers (optional)
+
+```
+GET /api/debrief/v1/visits/1042                        one visit's debrief
+GET /api/debrief/v1/visits?status=submitted&since=...  the newest first, up to 500
+```
+
+Both use the same `X-API-Key`.
+
+**Each answer contains:**
+
+- `question`: the question, in English;
+- `answer`: the answer, in English, such as "Yes: 15 MT";
+- `value`: the answer as data, such as `{"yes": true, "number": 15, "unit": "MT"}`;
+- `heard`: the rep's own words, in their script;
+- `english`: those words in English;
+- `via`: how the answer was given: `voice`, `typed`, `tap` or `frontier`.
+
+`summary` holds every answer in plain English, one line per question.
+
+**Errors:**
+
+| Code | Meaning |
+|---|---|
+| `401` | Missing or wrong key |
+| `400` | Missing field (the message names it) |
+| `503` | We have not switched the API on yet |
+
+---
+
 ## What we need from you
 
 1. **App type:** is Frontier an Android or iOS app, a website, or both?
 2. **Address:** if it's a website, its address, for the frame setting.
 3. **Roles:** the role names Frontier uses, and which ones should see the Analytics tab.
 4. **Test visits:** the `Visit ID` values of any test visits you send.
+5. **Debrief:** whether the rep should be able to skip the debrief, or must submit it before starting the next visit (your app's rule).

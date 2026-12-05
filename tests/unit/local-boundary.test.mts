@@ -200,6 +200,9 @@ describe("outbound network", () => {
     // lookups (a POST of `{ blockId }` and a POST of `{ districtId }`). A fifth place, or a file asking for another's URL,
     // fails here (rule and its negative tests: globe-network-guard.test.mts).
     assert.deepEqual(offenders, [
+      "src/features/debrief/clients/answer.ts",
+      "src/features/debrief/clients/save.ts",
+      "src/features/debrief/clients/speak.ts",
       "src/features/globe/ask-client.ts",
       "src/features/globe/block-rows-client.ts",
       "src/features/globe/district-team-client.ts",
@@ -238,6 +241,9 @@ describe("outbound network", () => {
       "src/features/globe/team-clients/people.ts": "/api/globe/team/people",
       "src/features/globe/team-clients/change.ts": "/api/globe/team/change",
       "src/features/globe/team-clients/restore.ts": "/api/globe/team/restore",
+      "src/features/debrief/clients/answer.ts": "/api/debrief/rep/answer",
+      "src/features/debrief/clients/speak.ts": "/api/debrief/rep/speak",
+      "src/features/debrief/clients/save.ts": "/api/debrief/rep/save",
     };
     const constants: Record<string, string> = {
       "src/features/globe/lenses/dealers-client.ts": "DEALERS_URL",

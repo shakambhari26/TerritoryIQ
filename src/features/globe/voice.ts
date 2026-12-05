@@ -183,3 +183,21 @@ export function speakAnswer(answer: string, onState: (speaking: boolean) => void
   speaker.update(answer, true);
   return speaker;
 }
+
+/**
+ * Plays one ready-made clip (the visit debrief's spoken question or read-back). Kept here so this file stays the only
+ * one that touches the microphone or plays audio. `stop()` silences it and frees the clip.
+ */
+export function playClip(blob: Blob): { stop(): void } {
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  const free = () => URL.revokeObjectURL(url);
+  audio.onended = audio.onerror = free;
+  audio.play().catch(free);
+  return {
+    stop() {
+      audio.pause();
+      free();
+    },
+  };
+}

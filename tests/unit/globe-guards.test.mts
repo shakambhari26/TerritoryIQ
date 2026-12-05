@@ -185,6 +185,16 @@ describe("globe prototype: three.js stays inside one lazy, browser-only folder",
       const targets = [...readFileSync(f, "utf8").matchAll(/from\s+["']([^"']*(?:features\/globe|\.\.\/globe)\/[^"']+)["']/g)].map((m) => m[1].replace(/^.*globe\//, "globe/").replace(/\.tsx?$/, ""));
       if (targets.length) reaches.set(rel(f), targets);
     }
+    // The visit debrief borrows the globe's voice: the browser's recorder and clip player (globe/voice) on the rep's
+    // screen, and Gemini's spoken voice (speak() in globe/ask.server) in its speak route. Nothing else of the globe.
+    const DEBRIEF: Record<string, string> = {
+      "src/app/api/debrief/rep/speak/route.ts": "globe/ask.server",
+      "src/features/debrief/components/Interview.tsx": "globe/voice",
+    };
+    for (const [file, target] of Object.entries(DEBRIEF)) {
+      assert.deepEqual(reaches.get(file), [target], file + " may use only " + target);
+      reaches.delete(file);
+    }
     assert.deepEqual([...reaches.keys()].sort(), [
       "src/features/territory/components/DetailsPanel.tsx",
       "src/features/territory/dataset.server.ts",
