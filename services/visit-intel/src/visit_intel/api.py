@@ -11,6 +11,7 @@ import hmac
 import io
 import logging
 import os
+import threading
 import time
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -25,11 +26,11 @@ from sqlalchemy import select
 
 from . import ask as asker
 from . import rag
-from . import cases, config, explain, insights, keywords, learn, messaging, predict_api
+from . import cases, config, explain, insights, keywords, learn, messaging, predict_api, sync
 from .db import Analysis, ChatLog, Keyword, Label, Message, SessionLocal, Visit, init_db, visit_dict
 from .model import SegmentModel
 from .pipeline import normalize
-from .service import all_rows, ingest, reanalyze
+from .service import all_rows, data_status, forget_case_state, ingest, reanalyze, warm
 from .taxonomy import FLAG_PARENT, FLAGS, SEGMENTS, URGENCY
 
 log = logging.getLogger("visit_intel")
@@ -49,6 +50,9 @@ async def lifespan(_: FastAPI):
     log.warning("Model: %s", STATE["model"].version if STATE["model"] else "none (rules only)")
     # Same process, same model object (also after POST /v1/reanalyze reloads it); its own keys, never the ones above.
     predict_api.enable_in_service(lambda: STATE["model"], reserved=(config.API_KEY, config.INGEST_KEY))
+    sync.start(lambda: STATE["model"])  # the nightly pull from the Frontier app (only when its token is set)
+    if os.environ.get("VISIT_INTEL_WARM_ON_START", "1") != "0":  # load the visits now, not on the first dashboard request
+        threading.Thread(target=warm, name="visits-warm", daemon=True).start()
     yield
 
 
@@ -57,6 +61,20 @@ app = FastAPI(title="Visit Intelligence", version="1.0.0", lifespan=lifespan,
               docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(predict_api.BodyLimit)
 app.include_router(predict_api.router)
+
+
+_CASE_PATHS = ("/v1/cases/", "/v1/messages", "/v1/inbox")
+
+
+@app.middleware("http")
+async def _case_state_follows_writes(request, call_next):
+    """Marking a visit seen/resolved, messaging a rep and the rep reading or replying all move a visit's case: the
+    dashboards' cached case state is dropped after any such request (the visits themselves stay cached)."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith(_CASE_PATHS) and (request.method != "GET" or path.startswith("/v1/inbox/t/")):
+        forget_case_state()
+    return response
 
 
 def require_key(x_api_key: str = Header(default="")) -> None:
@@ -281,6 +299,20 @@ def reanalyze_all() -> dict:
     return {"reanalyzed": n, "model": STATE["model"].version if STATE["model"] else "rules-only"}
 
 
+@app.get("/v1/data-status", dependencies=[Depends(require_key)])
+def get_data_status() -> dict:
+    """How fresh the visits are (newest visit, last stored, the window the dashboards use) and the automatic pull."""
+    with SessionLocal() as s:
+        return data_status(s)
+
+
+@app.post("/v1/sync/run", dependencies=[Depends(require_key)])
+def run_sync_now() -> dict:
+    """Pull the newest visits from the Frontier app now, in the background (same as the nightly run)."""
+    started = sync.run_in_background(lambda: STATE["model"])
+    return {"started": started, "auto_pull": sync.status()}
+
+
 @app.get("/v1/model/health", dependencies=[Depends(require_key)])
 def model_health() -> dict:
     with SessionLocal() as s:
@@ -293,7 +325,9 @@ def role_insights(role: Literal["md", "vp_sales", "supervisor", "business_analys
                   days: int | None = Query(None, ge=1, le=3650)) -> dict:
     with SessionLocal() as s:
         rows = all_rows(s, with_cases=True)
+        freshness = data_status(s)
     data = insights.for_role(role, rows, days, _model_meta())
+    data["data_status"] = freshness
     data["suggested_questions"] = asker.suggestions(role)
     data["ai_enabled"] = asker.ai_available()
     return data
@@ -306,9 +340,11 @@ def explore(group: str | None = None, segment: str | None = None, urgency: str |
             q: str | None = Query(None, max_length=100), days: int | None = Query(None, ge=1, le=3650)) -> dict:
     with SessionLocal() as s:
         rows = all_rows(s, with_cases=True)
+        freshness = data_status(s)
     filters = {"group": group, "segment": segment, "urgency": urgency, "flag": flag, "rep": rep, "stakeholder": stakeholder,
                "review": review, "status": status, "category": category, "q": q}
     data = insights.explore(rows, filters, days, _model_meta())
+    data["data_status"] = freshness
     data["suggested_questions"] = asker.suggestions("explore")
     data["ai_enabled"] = asker.ai_available()
     return data
@@ -471,7 +507,7 @@ def send_message(body: MessageIn) -> dict:
             raise HTTPException(404, "No such visit")
         if body.visit_key:
             cases.act(s, body.visit_key, "seen", body.sender)  # writing to the rep about a visit means head office saw it
-        return messaging.send(s, rep_name=body.rep_name.strip(), kind=body.kind, title=body.title.strip(), body=body.body.strip(),
+            return messaging.send(s, rep_name=body.rep_name.strip(), kind=body.kind, title=body.title.strip(), body=body.body.strip(),
                               todos=todos, channels=list(dict.fromkeys(body.channels)), visit_key=body.visit_key,
                               sender=body.sender, ai_drafted=body.ai_drafted)
 

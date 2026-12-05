@@ -36,7 +36,8 @@ def brief(row: dict) -> dict:
         "transcript": row["transcript"],
         "why": (r.get("explanation") or {}).get("summary"),
         "case": row.get("case"),
-        "highlights": highlight.spans(row["transcript"], r),
+        # Stored at ingest (and kept in the light rows); worked out here only for an older full result.
+        "highlights": r["highlights"] if "highlights" in r else highlight.spans(row["transcript"], r),
         "rep_headline": r.get("rep_headline"),
     }
 

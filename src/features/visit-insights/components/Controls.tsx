@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { cn } from "@/lib/cn";
 import { tabHref, viewHref, type View } from "../links";
-import { DAY_RANGES, EXPLORE, ROLES } from "../types";
+import { DAY_RANGES, EXPLORE, ROLES, type DataStatus } from "../types";
 import type { Words } from "../vocab";
 import { Icon, type IconName } from "./VisitIcons";
 
@@ -112,5 +112,51 @@ export function PeriodPicker({ view, words }: { view: View; words: Words }) {
         </Link>
       ))}
     </nav>
+  );
+}
+
+/** A visit time as the Frontier app gives it (India time, no zone), shown as written: "5 Dec 2026". */
+function visitDay(iso: string): string {
+  return new Date(`${iso.slice(0, 19)}Z`).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+}
+
+/**
+ * "Visits updated up to 5 Dec 2026": says how fresh the visits are, when they update next, and what "All" covers.
+ * Turns amber when no new visit has arrived for over two days, so a stopped feed is never mistaken for a quiet week.
+ */
+export function DataFreshness({ status, view, now = new Date() }: { status: DataStatus | undefined; view: View; now?: Date }) {
+  if (!status?.newest_visit_at) return null;
+  const newest = new Date(`${status.newest_visit_at.slice(0, 19)}Z`);
+  const todayIst = new Date(now.getTime() + 5.5 * 3600_000);
+  const behindDays = Math.floor((todayIst.getTime() - newest.getTime()) / 86_400_000);
+  const stale = behindDays > 2;
+  const pull = status.auto_pull;
+  const next = pull.running
+    ? "Fetching new visits from the Frontier app now."
+    : pull.enabled && pull.daily_at_ist
+      ? `Updates automatically every night at ${pull.daily_at_ist} from the Frontier app.`
+      : "Automatic updates are off.";
+  const windowNote =
+    view.days === null && status.window_days && status.window_start
+      ? ` “All” shows the last ${status.window_days} days (since ${visitDay(status.window_start)}); older visits are kept.`
+      : "";
+  return (
+    <p
+      role={stale ? "alert" : undefined}
+      className={cn(
+        "flex min-w-0 basis-full flex-wrap items-center gap-x-2 gap-y-1 text-xs",
+        stale ? "rounded-lg bg-amber-50 px-3 py-2 text-amber-900" : "text-ink-muted",
+      )}
+    >
+      <Icon name={stale ? "alert" : "check"} className="h-4 w-4 shrink-0" />
+      <span className="font-semibold">
+        {stale ? `No new visits since ${visitDay(status.newest_visit_at)}` : `Visits updated up to ${visitDay(status.newest_visit_at)}`}
+      </span>
+      <span>
+        · {status.visits_total.toLocaleString("en-IN")} visits stored. {next}
+        {windowNote}
+        {stale && pull.last_error ? " The last automatic update failed; ask IT to check the Frontier API token." : ""}
+      </span>
+    </p>
   );
 }

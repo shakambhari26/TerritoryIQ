@@ -184,6 +184,21 @@ def latest_label(session: Session, visit_key: str) -> dict | None:
     return {"segment": row.segment, "urgency": row.urgency, "labeller": row.labeller}
 
 
+def latest_labels(session: Session, visit_keys: list[str]) -> dict[str, dict]:
+    """latest_label for many visits in one query (same rule: a human label beats an AI one, then the newest)."""
+    out: dict[str, dict] = {}
+    keys = list(set(visit_keys))
+    for i in range(0, len(keys), 500):
+        rows = session.scalars(select(Label).where(Label.visit_key.in_(keys[i:i + 500])).order_by(Label.id.desc())).all()
+        by_key: dict[str, list] = {}
+        for r in rows:
+            by_key.setdefault(r.visit_key, []).append(r)
+        for k, rs in by_key.items():
+            row = next((r for r in rs if not (r.labeller or "").startswith("ai:")), rs[0])
+            out[k] = {"segment": row.segment, "urgency": row.urgency, "labeller": row.labeller}
+    return out
+
+
 def visit_dict(v: Visit) -> dict:
     return {"visit_key": v.visit_key, "rep_name": v.rep_name, "visit_at": v.visit_at, "customer_name": v.customer_name,
             "contact_person": v.contact_person, "contact_number": v.contact_number,

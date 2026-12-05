@@ -108,11 +108,26 @@ export interface SuggestedQuestion {
   question: string;
 }
 
+/** How fresh the visits are, as the service reports it (absent when read straight from Supabase). */
+export interface DataStatus {
+  visits_total: number;
+  /** Visit times are India time as the Frontier app gives them, without a zone. */
+  newest_visit_at: string | null;
+  oldest_visit_at: string | null;
+  last_ingested_at: string | null;
+  /** The dashboards hold only the newest N days; older visits stay stored and open from their link. */
+  window_days: number | null;
+  window_start: string | null;
+  visits_in_dashboards: number | null;
+  auto_pull: { enabled: boolean; daily_at_ist: string | null; running: boolean; last_error: string | null; next_run_at: string | null };
+}
+
 /** Fields every role view and the All-visits view carry. */
 export interface Common {
   recommendations: Recommendation[];
   suggested_questions: SuggestedQuestion[];
   ai_enabled: boolean;
+  data_status?: DataStatus;
 }
 
 export const FILTER_KEYS = ["group", "segment", "urgency", "flag", "rep", "stakeholder", "review", "status", "category", "q"] as const;

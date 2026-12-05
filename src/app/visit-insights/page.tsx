@@ -6,7 +6,7 @@ import { cn } from "@/lib/cn";
 import { getChatStats, getContacts, getExplore, getInsights, getMessagingStatus, getTaxonomy } from "@/features/visit-insights/client.server";
 import { LANDED_TEXT, type CardContext } from "@/features/visit-insights/components/ActionCard";
 import { ChatBoard } from "@/features/visit-insights/components/ChatBoard";
-import { AdvancedMenu, PeriodPicker, RolePicker, WordsToggle } from "@/features/visit-insights/components/Controls";
+import { AdvancedMenu, DataFreshness, PeriodPicker, RolePicker, WordsToggle } from "@/features/visit-insights/components/Controls";
 import { Inbox, laneOf } from "@/features/visit-insights/components/Inbox";
 import { InsightsLoader } from "@/features/visit-insights/components/InsightsLoader";
 import { Recommendations } from "@/features/visit-insights/components/Recommendations";
@@ -126,6 +126,7 @@ async function InsightsBody({ searchParams }: { searchParams: SearchParams }) {
         <RolePicker view={view} />
         <p className="min-w-0 basis-full text-sm text-ink-muted sm:basis-auto sm:flex-1">{tabInfo.question}</p>
         <PeriodPicker view={view} words={words} />
+        <DataFreshness status={insights.data.data_status ?? explore.data.data_status} view={view} />
       </div>
 
       <ChatBoard role={view.tab} days={view.days} starters={insights.data.suggested_questions.map((q) => q.question)} />
