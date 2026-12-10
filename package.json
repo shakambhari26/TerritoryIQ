@@ -25,6 +25,7 @@
     "data:build-globe": "node scripts/globe/build-area-map.mts && python3 -I scripts/globe/audit_sheet.py",
     "data:audit-globe": "python3 -I scripts/globe/audit_sheet.py",
     "data:build-dealers": "node scripts/globe/build-network.mts dealers",
+    "data:build-retailers": "node scripts/globe/build-network.mts retailers",
     "data:fetch-india": "node scripts/globe/fetch-india-osm.mts",
     "data:build-india": "node scripts/globe/build-india-map.mts",
     "data:build-customers": "node scripts/globe/build-customers.mts",

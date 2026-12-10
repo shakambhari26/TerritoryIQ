@@ -210,6 +210,7 @@ describe("outbound network", () => {
       "src/features/globe/layer-client.ts",
       "src/features/globe/lenses/customers-client.ts",
       "src/features/globe/lenses/dealers-client.ts",
+      "src/features/globe/lenses/retailers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",
@@ -227,6 +228,7 @@ describe("outbound network", () => {
       "src/features/globe/layer-client.ts": "/geo/globe-boundaries.json",
       "src/features/globe/india-layer-client.ts": "/geo/india-boundaries.json",
       "src/features/globe/lenses/dealers-client.ts": "/api/globe/dealers",
+      "src/features/globe/lenses/retailers-client.ts": "/api/globe/retailers",
       "src/features/globe/lenses/customers-client.ts": "/api/globe/customers",
       "src/features/globe/block-rows-client.ts": "/api/globe/block-rows",
       "src/features/globe/district-team-client.ts": "/api/globe/district-team",
@@ -247,6 +249,7 @@ describe("outbound network", () => {
     };
     const constants: Record<string, string> = {
       "src/features/globe/lenses/dealers-client.ts": "DEALERS_URL",
+      "src/features/globe/lenses/retailers-client.ts": "RETAILERS_URL",
       "src/features/globe/lenses/customers-client.ts": "CUSTOMERS_URL",
       "src/features/globe/block-rows-client.ts": "BLOCK_ROWS_URL",
       "src/features/globe/district-team-client.ts": "DISTRICT_TEAM_URL",

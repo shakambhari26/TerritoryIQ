@@ -20,18 +20,31 @@ export interface SheetColumns {
   status?: string;
   employee?: string;
   fy?: string;
+  /** The business the row buys from (a retailer's dealer). Shown with the row, never linked to the team. */
+  parent?: string;
 }
 
 export interface NetworkSheetSpec {
   /** File name under data-source/. */
   file: string;
+  /** The worksheet (tab) to read; the first one when absent. */
+  sheetName?: string;
+  /** The row holding the column headers (1 when absent); rows above it (a title, a totals line) are not read. */
+  headerRow?: number;
   /** Header text of each column (row 1, matched after trimming and upper-casing). */
   columns: SheetColumns;
   /**
    * Sales columns, one per month, whose header is the month's name ("APR", "JUNE", "SEPTEMBER"). They must be
    * consecutive months in sheet order; a blank cell is 0. A row's sales for the period is the sum of its months.
    */
-  monthHeader?: RegExp;
+  monthHeader?: RegExp | "excel-date";
+  /**
+   * A column holding each row's total for the period ("APR-NOV"). Not read as data: the build fails on any row whose
+   * months do not add up to it, so a sheet whose total and months disagree is never shown.
+   */
+  totalHeader?: string;
+  /** Headers deliberately not read (phone numbers, proprietors' names), so they are never mistaken for a missed column. */
+  notRead?: readonly string[];
   /**
    * Headers the sheet leaves blank, given by the sheet's owner: column letter → header text. Applied only while that
    * cell is blank; the build fails once the sheet writes a different header there, and on a rule for an empty column.
@@ -48,6 +61,18 @@ export function monthOfHeader(header: string): number | null {
   if (i < 0) return null;
   const full = ["JANUARY", "FEBRUARY", "MARCH", "APRIL", "MAY", "JUNE", "JULY", "AUGUST", "SEPTEMBER", "OCTOBER", "NOVEMBER", "DECEMBER"][i];
   return full.startsWith(h) || h === "SEPT" ? i : null;
+}
+
+/**
+ * The calendar month (0 = January) of a header that Excel stores as a date (a number of days since 1899-12-30, e.g.
+ * 46113 for 1 Apr 2026, shown as "Apr-26"), or null when the header is not such a date.
+ */
+export function monthOfExcelDate(header: string): { month: number; year: number } | null {
+  if (!/^\d{5}(\.0+)?$/.test(header)) return null;
+  const days = Number(header);
+  if (days < 36526 || days > 73051) return null; // 2000..2099
+  const date = new Date(Date.UTC(1899, 11, 30) + days * 86_400_000);
+  return { month: date.getUTCMonth(), year: date.getUTCFullYear() };
 }
 
 /** "Apr", "May", ... for a calendar month (0 = January). */

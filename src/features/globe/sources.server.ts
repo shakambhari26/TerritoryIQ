@@ -19,6 +19,7 @@ import type { DataSource } from "./types";
 
 const LAYER_FILES: Array<{ id: string; layer: string; file: string; noun: string }> = [
   { id: "dealers", layer: "Trade partners – West Bengal", file: "dealers.json", noun: "trade partners" },
+  { id: "retailers", layer: "Retailers – West Bengal", file: "retailers.json", noun: "retailers" },
   { id: "customers", layer: "Trade partners – Pan India", file: "customer-list.json", noun: "trade partners" },
 ];
 

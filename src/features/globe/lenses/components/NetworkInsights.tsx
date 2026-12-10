@@ -106,7 +106,7 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
   const VIEWS: Array<{ id: View; label: string }> = [
     { id: "gaps", label: `Where to add ${lens.noun.many}` },
     { id: "districts", label: "Districts" },
-    { id: "people", label: lens.employeeLabel },
+    ...(lens.teamLinked ? [{ id: "people" as const, label: lens.employeeLabel }] : []),
     { id: "decide", label: "Needs a decision" },
   ];
 
@@ -117,17 +117,19 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
       </h2>
       <p className="text-xs text-ink-muted">
         From {network.meta.fileName}
-        {network.meta.fy.length ? ` (FY ${network.meta.fy.join(", ")})` : ""}. {period ? `Sales shown: ${period}, in the sheet's own unit.` : ""} Every {lens.noun.one} is placed on the same blocks as the sales team.
+        {network.meta.fy.length ? ` (FY ${network.meta.fy.join(", ")})` : ""}. {period ? `${lens.volumeWord[0].toUpperCase() + lens.volumeWord.slice(1)} shown: ${period}, in the sheet's own unit.` : ""} Every {lens.noun.one} is placed on the same blocks as the sales team.
       </p>
 
       {monthFilter ? <div className="mt-3">{monthFilter}</div> : null}
 
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" data-testid="network-tiles">
-        <Tile value={c.total.toLocaleString("en-IN")} label={`active ${lens.noun.many}`} />
+        <Tile value={c.total.toLocaleString("en-IN")} label={lens.totalLabel} />
         <Tile value={`${c.covered}/${c.places}`} label={`blocks with a ${lens.noun.one} (${percent(c.covered, c.places)})`} />
         <Tile value={String(c.places - c.covered)} label={`blocks with no ${lens.noun.one}`} tone="warn" />
-        <Tile value={formatVolume(network.meta.volume)} label={period ? `${period} sales, all ${lens.noun.many}` : "sales"} />
-        <Tile value={String(employees.peopleNotInTeam)} label={`${lens.employeeLabel.toLowerCase()} names not in the team sheet (${n(employees.notInTeam)})`} />
+        <Tile value={formatVolume(network.meta.volume)} label={period ? `${period} ${lens.volumeWord}, all ${lens.noun.many}` : lens.volumeWord} />
+        {lens.teamLinked ? (
+          <Tile value={String(employees.peopleNotInTeam)} label={`${lens.employeeLabel.toLowerCase()} names not in the team sheet (${n(employees.notInTeam)})`} />
+        ) : null}
         <Tile value={String(c.toConfirm)} label={`${c.toConfirm === 1 ? lens.noun.one : lens.noun.many} with a block to confirm`} />
       </div>
 
@@ -222,7 +224,7 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
                     <th className={th}>District</th>
                     <th className={cn(th, "w-[38%]")}>Blocks with a {lens.noun.one}</th>
                     <th className={cn(th, "text-right")}>{Noun}</th>
-                    <th className={cn(th, "text-right")}>{period ?? ""} sales</th>
+                    <th className={cn(th, "text-right")}>{period ?? ""} {lens.volumeWord}</th>
                     <th className={cn(th, "text-right")}>Per {lens.noun.one}</th>
                   </tr>
                 </thead>
@@ -266,7 +268,7 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
             </div>
           ) : null}
 
-          {tab === "people" ? (
+          {tab === "people" && lens.teamLinked ? (
             <StateData lookup={stateLookup} noun={`${lens.employeeLabel.toLowerCase()} names`}>
               {(data) => (
                 <div className="overflow-x-auto">
@@ -279,7 +281,7 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
                         <th className={th}>{lens.employeeLabel}</th>
                         <th className={th}>In the team sheet</th>
                         <th className={cn(th, "text-right")}>{Noun}</th>
-                        <th className={cn(th, "text-right")}>{period ?? ""} sales</th>
+                        <th className={cn(th, "text-right")}>{period ?? ""} {lens.volumeWord}</th>
                         <th className={cn(th, "text-right")}>Outside</th>
                         <th className={th}>Districts</th>
                       </tr>
@@ -340,10 +342,12 @@ export function NetworkInsights({ lens, network, view, stateLookup, onSelectDist
                       </div>
                     ) : null}
                     <ul className="list-disc space-y-1 pl-5 text-xs text-ink-muted">
-                      <li>
-                        {n(outside)} are with a {lens.employeeLabel.toLowerCase()} person the team sheet does not list in that block.
-                      </li>
-                      {employees.notGiven ? <li>{n(employees.notGiven)} {employees.notGiven === 1 ? "has" : "have"} no {lens.employeeLabel.toLowerCase()} name in the sheet.</li> : null}
+                      {lens.teamLinked ? (
+                        <li>
+                          {n(outside)} are with a {lens.employeeLabel.toLowerCase()} person the team sheet does not list in that block.
+                        </li>
+                      ) : null}
+                      {lens.teamLinked && employees.notGiven ? <li>{n(employees.notGiven)} {employees.notGiven === 1 ? "has" : "have"} no {lens.employeeLabel.toLowerCase()} name in the sheet.</li> : null}
                       {c.inTowns ? <li>{n(c.inTowns)} are in municipal towns the map has no outline for; they are listed in their district, not drawn.</li> : null}
                     </ul>
                   </div>

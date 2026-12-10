@@ -28,8 +28,8 @@ import { NetworkInsights } from "../lenses/components/NetworkInsights";
 import { MonthFilter } from "../lenses/components/MonthFilter";
 import { lookupForMonth, networkForMonth, validMonth, type MonthPick } from "../lenses/network-month";
 import { countBand, countsByPlace, formatVolume, isTown, networkPaint, NO_NETWORK_FILTER, percent, withTowns, type NetworkFilter } from "../lenses/network-paint";
-import type { NetworkManifest } from "../lenses/network-types";
-import { CUSTOMER_LENS, DEALER_LENS, LENSES, lensById, OTHER_TYPE_COLOUR, plural, type LensId } from "../lenses/registry";
+import type { Networks } from "../lenses/network-types";
+import { CUSTOMER_LENS, isNetworkLensId, LENSES, lensById, NETWORK_LENSES, OTHER_TYPE_COLOUR, plural, type LensId } from "../lenses/registry";
 import { useNetworkLookup } from "../lenses/use-network";
 import { CustomerDetails } from "../lenses/components/CustomerDetails";
 import { CustomerGuide } from "../lenses/components/CustomerGuide";
@@ -168,8 +168,8 @@ interface StageProps {
   layer: LayerState;
   onRetryLayer: () => void;
   aiEnabled: boolean;
-  /** The dealer lens's counts, or null when it has not been built (then only the sales lens is offered). */
-  network: NetworkManifest | null;
+  /** Each West Bengal network lens's counts (dealers, retailers); a lens that has not been built is null and not offered. */
+  networks: Networks;
   india: IndiaWorld | null;
   /** Asks for the India outline file; it is fetched only once the customer lens is first opened. */
   onWantIndia: () => void;
@@ -177,13 +177,13 @@ interface StageProps {
 }
 
 /** The lens to start in: the one asked for, when it was built; otherwise the sales team. */
-function startLens(initial: LensId, network: NetworkManifest | null, india: IndiaWorld | null): LensId {
-  if (initial === "dealers" && network) return "dealers";
+function startLens(initial: LensId, networks: Networks, india: IndiaWorld | null): LensId {
+  if (isNetworkLensId(initial) && networks[initial]) return initial;
   if (initial === "customers" && india) return "customers";
   return "sales";
 }
 
-function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled, network, india, onWantIndia, initialLens }: StageProps) {
+function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled, networks, india, onWantIndia, initialLens }: StageProps) {
   const reducedMotion = usePrefersReducedMotion();
   const hostRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -219,16 +219,18 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
   const arrivalRef = useRef<(kind: "home" | "select") => void>(() => {});
 
   // ------------------------------------------------------------ lenses --
-  // The sales and dealer lenses share the map of West Bengal; a network lens (dealers) adds its towns (no outline, never
+  // The sales, dealer and retailer lenses share the map of West Bengal; a network lens (dealers, retailers) adds its towns (no outline, never
   // drawn) so they can be searched and selected. The customer lens has its own map of India (states, then districts), so
   // switching to or from it changes the map itself: the "world". Navigation, search and names read `lensView`.
-  const [lens, setLens] = useState<LensId>(() => startLens(initialLens, network, india));
+  const [lens, setLens] = useState<LensId>(() => startLens(initialLens, networks, india));
+  // The network lens on show (dealers or retailers), or null in the sales and customer lenses.
+  const network = isNetworkLensId(lens) ? (networks[lens] ?? null) : null;
   const custLens = lens === "customers" && india ? CUSTOMER_LENS : null;
   const customers = custLens ? india!.customers : null;
   const layer = custLens ? india!.layer : wbLayer;
   const onRetryLayer = custLens ? india!.onRetryLayer : wbRetry;
   const words = custLens ? INDIA_WORDS : WB_WORDS;
-  const netLens = lens === "dealers" && network ? DEALER_LENS : null;
+  const netLens = network ? (NETWORK_LENSES.find((l) => l.id === lens) ?? null) : null;
 
   // What the page lists and describes: the validated manifest, or, once the outlines have joined it, the joined
   // overlay (which also drops any outline the join refused). Both carry the same validated summaries.
@@ -330,7 +332,7 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
       const itemsOf = (blockId: string): PinPerson[] =>
         [...(data.places.find((p) => p.placeId === blockId)?.entities ?? [])]
           .sort((a, b) => (b.volume ?? 0) - (a.volume ?? 0))
-          .map((e) => ({ name: e.name, role: [e.volume !== null ? `${period ?? "Sales"} ${formatVolume(e.volume)}` : "", e.employee?.name ?? ""].filter(Boolean).join(" · "), colour: netLens.pinColour }));
+          .map((e) => ({ name: e.name, role: [e.volume !== null ? `${period ?? "Sales"} ${formatVolume(e.volume)}` : "", e.employee?.name ?? "", e.parent ? `${netLens.parentLabel ?? "From"}: ${e.parent}` : ""].filter(Boolean).join(" · "), colour: netLens.pinColour }));
       const out: Pin[] = [];
       const selected = selectedBlockId ? lensView.blocks.find((x) => x.id === selectedBlockId) : undefined;
       if (selected) out.push(...ring(selected, itemsOf(selected.id), "shop"));
@@ -654,7 +656,7 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
    */
   const switchLens = useCallback(
     (next: LensId) => {
-      const available = next === "sales" || (next === "dealers" && network !== null) || (next === "customers" && india !== null);
+      const available = next === "sales" || (isNetworkLensId(next) && !!networks[next]) || (next === "customers" && india !== null);
       if (next === lens || !available) return;
       const crossing = (next === "customers") !== (lens === "customers");
       setLens(next);
@@ -682,10 +684,11 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
         return;
       }
       const current = selectionRef.current;
-      if (next === "sales" && current.blockId && isTown(current.blockId)) goTo({ level: "district", districtId: current.districtId, blockId: null });
+      // A town belongs to one network lens only (dealer and retailer towns differ): go to its district.
+      if (current.blockId && isTown(current.blockId)) goTo({ level: "district", districtId: current.districtId, blockId: null });
       setAnnouncement(`Showing ${((l) => (l.kind === "team" ? "the sales team" : l.noun.many))(lensById(next))} on the map.`);
     },
-    [commit, goTo, india, lens, manifest.state.name, network],
+    [commit, goTo, india, lens, manifest.state.name, networks],
   );
   const showNotes = useCallback(() => {
     nbRef.current?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
@@ -802,7 +805,7 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
   const lensInfo = lensById(lens);
   const shownLens = custLens ?? netLens;
   const panelLabel = shownLens ? shownLens.label : "Sales team";
-  const offered = LENSES.filter((l) => l.id === "sales" || (l.id === "dealers" && network) || (l.id === "customers" && india));
+  const offered = LENSES.filter((l) => l.id === "sales" || (isNetworkLensId(l.id) && networks[l.id]) || (l.id === "customers" && india));
 
   return (
     <>
@@ -813,7 +816,9 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
           onChange={switchLens}
           badges={{
             sales: plural(manifest.meta.sheet?.staff ?? 0, { one: "person", many: "people" }),
-            ...(network ? { dealers: network.meta.counts.total.toLocaleString("en-IN") } : {}),
+            ...Object.fromEntries(
+              NETWORK_LENSES.flatMap((l) => (networks[l.id] ? [[l.id, networks[l.id]!.meta.counts.total.toLocaleString("en-IN")]] : [])),
+            ),
             ...(india ? { customers: india.customers.meta.counts.total.toLocaleString("en-IN") } : {}),
           }}
         />
@@ -998,7 +1003,7 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
                     />
                   ) : netLens && network && shownNetwork ? (
                     <>
-                    <MonthFilter network={network} month={month} onMonth={setMonthPick} className="mb-3 border-b border-line pb-2.5" />
+                    <MonthFilter network={network} month={month} onMonth={setMonthPick} word={netLens.volumeWord} className="mb-3 border-b border-line pb-2.5" />
                     <NetworkDetails
                       key={`${lens}:${level}:${selection.blockId ?? selection.districtId ?? ""}`}
                       lens={netLens}
@@ -1088,7 +1093,7 @@ function GlobeStage({ manifest, layer: wbLayer, onRetryLayer: wbRetry, aiEnabled
         <NetworkInsights
           lens={netLens}
           network={shownNetwork}
-          monthFilter={<MonthFilter network={network} month={month} onMonth={setMonthPick} />}
+          monthFilter={<MonthFilter network={network} month={month} onMonth={setMonthPick} word={netLens.volumeWord} />}
           view={lensView}
           stateLookup={stateNetwork}
           disabled={status !== "ready" || flying}
@@ -1163,14 +1168,14 @@ const CODE_REASON: Record<string, string> = {
 export default function GlobeExperience({
   manifest,
   aiEnabled = false,
-  network = null,
+  networks = {},
   india = null,
   customers = null,
   initialLens = "sales",
 }: {
   manifest: GlobeManifest;
   aiEnabled?: boolean;
-  network?: NetworkManifest | null;
+  networks?: Networks;
   /** The customer lens's map of India and its counts (both null when not built: the lens is not offered). */
   india?: GlobeManifest | null;
   customers?: CustomerManifest | null;
@@ -1246,5 +1251,5 @@ export default function GlobeExperience({
   );
 
   if (!webgl) return <GlobeFallback overlay={manifest} reason="WebGL is not available in this browser, so the 3D globe cannot run." />;
-  return <GlobeStage manifest={manifest} layer={layer} onRetryLayer={retry} aiEnabled={aiEnabled} network={network} india={indiaWorld} onWantIndia={wantIndia} initialLens={initialLens} />;
+  return <GlobeStage manifest={manifest} layer={layer} onRetryLayer={retry} aiEnabled={aiEnabled} networks={networks} india={indiaWorld} onWantIndia={wantIndia} initialLens={initialLens} />;
 }

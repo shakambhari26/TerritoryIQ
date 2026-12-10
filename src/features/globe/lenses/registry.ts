@@ -3,6 +3,8 @@
  *
  *   sales      the sales team (area-mapping sheet): who works where, and where to hire.
  *   dealers    the dealer network (dealer list sheet): how many dealers each place has, and where to add one.
+ *   retailers  the retailer network (retailer lifting sheet): how many retailers each place has, what they lift, and
+ *              which dealer each buys from.
  *   customers  the customer list (dealers and distributors across India), on its own map of India (CustomerLens).
  *
  * Every lens shares the same places (the district and block IDs and outlines built by scripts/globe/build-area-map.mts),
@@ -15,7 +17,7 @@
  * server projection and the map colours are shared; only the words change. Pure data: safe for client and server.
  */
 
-export type LensId = "sales" | "dealers" | "customers";
+export type LensId = "sales" | "dealers" | "retailers" | "customers";
 
 interface LensBase {
   id: LensId;
@@ -47,6 +49,17 @@ export interface NetworkLens extends LensBase {
   defaultType: string;
   /** Tag and pin colour per partner type; anything else is grey. */
   typeColours: Record<string, string>;
+  /** What the month columns measure, in a phrase: "sales" (dealers), "lifting" (retailers, tonnes taken from dealers). */
+  volumeWord: string;
+  /** The headline count's label ("active trade partners"). */
+  totalLabel: string;
+  /**
+   * Whether the sheet names a sales person per row (EMPLOYEE_), linked to the team sheet. When false the lens shows no
+   * sales-person views at all, rather than empty ones.
+   */
+  teamLinked: boolean;
+  /** The business each row buys from, as the panel labels it ("Dealer"), or null when the sheet has no such column. */
+  parentLabel: string | null;
 }
 
 /**
@@ -85,6 +98,28 @@ export const DEALER_LENS: NetworkLens = {
   pinColour: "#5b21b6",
   defaultType: "Dealer",
   typeColours: PARTNER_TYPE_COLOURS,
+  volumeWord: "sales",
+  totalLabel: "active trade partners",
+  teamLinked: true,
+  parentLabel: null,
+};
+
+export const RETAILER_LENS: NetworkLens = {
+  id: "retailers",
+  kind: "network",
+  label: "Retailers – West Bengal",
+  question: "How many retailers each place in West Bengal has, how much they lift, and where to add one.",
+  colourHint: "Red means no retailer yet: a gap to fill.",
+  file: "retailers.json",
+  noun: { one: "retailer", many: "retailers" },
+  employeeLabel: "Sales person",
+  pinColour: "#b45309",
+  defaultType: "Retailer",
+  typeColours: { Retailer: "#b45309" },
+  volumeWord: "lifting",
+  totalLabel: "retailers in the sheet",
+  teamLinked: false,
+  parentLabel: "Dealer",
 };
 
 export const CUSTOMER_LENS: CustomerLens = {
@@ -99,10 +134,15 @@ export const CUSTOMER_LENS: CustomerLens = {
 
 export const OTHER_TYPE_COLOUR = "#64748b";
 
-export const LENSES: readonly Lens[] = [SALES_LENS, DEALER_LENS, CUSTOMER_LENS];
+export const LENSES: readonly Lens[] = [SALES_LENS, DEALER_LENS, RETAILER_LENS, CUSTOMER_LENS];
+
+/** The lenses built from a West Bengal sheet by scripts/globe/build-network.mts. */
+export const NETWORK_LENSES = [DEALER_LENS, RETAILER_LENS] as const;
+export type NetworkLensId = (typeof NETWORK_LENSES)[number]["id"];
+export const isNetworkLensId = (id: LensId): id is NetworkLensId => NETWORK_LENSES.some((l) => l.id === id);
 
 /** Planned next, in this order, once their sheets exist. Not shown in the app until they are built. */
-export const PLANNED_LENSES = ["retailers", "masons", "engineers"] as const;
+export const PLANNED_LENSES = ["masons", "engineers"] as const;
 
 export function lensById(id: LensId): Lens {
   return LENSES.find((l) => l.id === id) ?? SALES_LENS;

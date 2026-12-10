@@ -37,6 +37,7 @@ describe("globe prototype: the browser makes no outbound request", () => {
       "src/features/globe/layer-client.ts",
       "src/features/globe/lenses/customers-client.ts",
       "src/features/globe/lenses/dealers-client.ts",
+      "src/features/globe/lenses/retailers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",
@@ -95,7 +96,7 @@ describe("globe prototype: the browser makes no outbound request", () => {
       const importers = GLOBE_SOURCES.filter((f) => new RegExp(`from\\s+["'][^"']*${name}["']`).test(readFileSync(f, "utf8"))).map(rel);
       const allowed =
         name === "block-rows-client"
-          ? ["src/features/globe/components/TeamSection.tsx", "src/features/globe/district-team-client.ts", "src/features/globe/lenses/customers-client.ts", "src/features/globe/lenses/dealers-client.ts"]
+          ? ["src/features/globe/components/TeamSection.tsx", "src/features/globe/district-team-client.ts", "src/features/globe/lenses/customers-client.ts", "src/features/globe/lenses/dealers-client.ts", "src/features/globe/lenses/retailers-client.ts"]
           : ["src/features/globe/components/TeamSection.tsx"];
       assert.deepEqual(importers.sort(), allowed, name);
     }

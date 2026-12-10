@@ -23,6 +23,8 @@ const ALLOWED: AllowedFetch[] = [
   { file: "src/features/globe/district-team-client.ts", url: "/api/globe/district-team", constant: "DISTRICT_TEAM_URL", method: "POST", bodyKey: "districtId" },
   // The dealer lens: one selected district's dealers (or the state summary), a POST of `{ districtId }`, to its own route.
   { file: "src/features/globe/lenses/dealers-client.ts", url: "/api/globe/dealers", constant: "DEALERS_URL", method: "POST", bodyKey: "districtId" },
+  // The retailer lens: the same, for one district's retailers, to its own route.
+  { file: "src/features/globe/lenses/retailers-client.ts", url: "/api/globe/retailers", constant: "RETAILERS_URL", method: "POST", bodyKey: "districtId" },
   // The customer lens: its own map of India (a GET of its validated outline file) and one state's customers (or the
   // India-wide NB notes), a POST of `{ districtId }`, to its own route.
   { file: "src/features/globe/india-layer-client.ts", url: "/geo/india-boundaries.json" },
@@ -76,6 +78,7 @@ describe("network guard: the real source tree", () => {
       "src/features/globe/layer-client.ts",
       "src/features/globe/lenses/customers-client.ts",
       "src/features/globe/lenses/dealers-client.ts",
+      "src/features/globe/lenses/retailers-client.ts",
       "src/features/globe/speak-client.ts",
       "src/features/globe/team-clients/apply.ts",
       "src/features/globe/team-clients/change.ts",

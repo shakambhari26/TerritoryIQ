@@ -161,6 +161,7 @@ export function lookupNetwork(built: BuiltNetwork, places: GlobeManifest, team: 
       volume: hasVolume ? e.volume : null,
       monthly: months && e.monthly ? [...e.monthly] : null,
       employee: e.employee && link ? { name: team.get(e.employee.toLowerCase())?.name ?? e.employee, link } : null,
+      parent: e.parent ?? null,
       sheetBlock: e.sheetBlock,
     };
   };

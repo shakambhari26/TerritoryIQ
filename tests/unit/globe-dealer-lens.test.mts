@@ -276,7 +276,8 @@ describe("dealer lens: map colours", () => {
 
   it("the lens in the address is one of the known lenses, or the sales team", () => {
     assert.equal(parseLensId("dealers"), "dealers");
-    assert.equal(parseLensId("retailers"), "sales");
+    assert.equal(parseLensId("retailers"), "retailers");
+    assert.equal(parseLensId("masons"), "sales"); // planned, not built
     assert.equal(parseLensId(["dealers"]), "sales");
     assert.equal(parseLensId(undefined), "sales");
   });

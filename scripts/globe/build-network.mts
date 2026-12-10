@@ -1,10 +1,11 @@
 /**
- * Builds a network lens (dealers today; retailers, masons, engineers later) from its sheet, placed on the places the
+ * Builds a network lens (dealers, retailers; masons, engineers later) from its sheet, placed on the places the
  * sales lens already put on the map. No new geography: a dealer lands on an existing place ID, so a block is the same
  * block in every lens.
  *
  *   node scripts/globe/build-network.mts dealers           # writes data/generated/dealers.json
  *   node scripts/globe/build-network.mts dealers --check   # resolve and report, write nothing
+ *   node scripts/globe/build-network.mts retailers         # writes data/generated/retailers.json
  *
  * Inputs (read-only, offline)
  *   data-source/<sheet file>             the lens's sheet (file name in its config); its SHA-256 is recorded in the output
@@ -20,15 +21,17 @@ import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEALERS_CONFIG } from "../../src/features/globe/lenses/dealers.config.ts";
-import { monthLabel, monthOfHeader, ruleKey, type NetworkConfig } from "../../src/features/globe/lenses/network-config.ts";
+import { monthLabel, monthOfExcelDate, monthOfHeader, ruleKey, type NetworkConfig } from "../../src/features/globe/lenses/network-config.ts";
 import type { BuiltEntity, BuiltHeld, BuiltNetwork, BuiltPlacement } from "../../src/features/globe/lenses/network-server-types.ts";
-import { DEALER_LENS, type LensId, type NetworkLens } from "../../src/features/globe/lenses/registry.ts";
+import { RETAILERS_CONFIG } from "../../src/features/globe/lenses/retailers.config.ts";
+import { DEALER_LENS, RETAILER_LENS, type LensId, type NetworkLens } from "../../src/features/globe/lenses/registry.ts";
 import { matchKey, tidyName } from "../../src/features/globe/roster/sheet-clean.ts";
 import { ROOT, SOURCE_DIR } from "../lib/sources.ts";
-import { readFirstSheet } from "../lib/xlsx.ts";
+import { readFirstSheet, readSheets } from "../lib/xlsx.ts";
 
 const LENSES: Partial<Record<LensId, { lens: NetworkLens; config: NetworkConfig }>> = {
   dealers: { lens: DEALER_LENS, config: DEALERS_CONFIG },
+  retailers: { lens: RETAILER_LENS, config: RETAILERS_CONFIG },
 };
 
 const lensId = process.argv[2] as LensId | undefined;
@@ -62,16 +65,26 @@ const bytes = await readFile(sheetPath).catch(() => {
   process.exit(1);
 });
 const sha256 = createHash("sha256").update(bytes).digest("hex");
-const rows = readFirstSheet(bytes);
-const header = rows.find((r) => r.row === 1);
-if (!header) throw new Error("The sheet has no header row.");
+const HEADER_ROW = config.sheet.headerRow ?? 1;
+let rows: ReturnType<typeof readFirstSheet>;
+if (config.sheet.sheetName) {
+  const sheets = readSheets(bytes);
+  const wanted = sheets.find((s) => s.name.trim() === config.sheet.sheetName);
+  if (!wanted) {
+    console.error(`The workbook has no "${config.sheet.sheetName}" sheet (it has: ${sheets.map((s) => s.name).join(", ")}). Nothing was built.`);
+    process.exit(1);
+  }
+  rows = wanted.rows;
+} else rows = readFirstSheet(bytes);
+const header = rows.find((r) => r.row === HEADER_ROW);
+if (!header) throw new Error(`The sheet has no header row (row ${HEADER_ROW}).`);
 const norm = (s: string) => s.replace(/\s+/g, " ").trim();
 const problems: string[] = [];
 // Headers the sheet leaves blank but its owner has named (config.sheet.blankHeaders).
 for (const [letter, { header: text, note }] of Object.entries(config.sheet.blankHeaders ?? {})) {
   const written = norm(header.cells[letter] ?? "");
   if (written && written.toUpperCase() !== text.toUpperCase()) problems.push(`column ${letter}: the rule names it "${text}" but the sheet now says "${written}"; remove or update the rule`);
-  else if (!rows.some((r) => r.row > 1 && norm(r.cells[letter] ?? "") !== "")) problems.push(`column ${letter}: the rule names it "${text}" but no row fills it`);
+  else if (!rows.some((r) => r.row > HEADER_ROW && norm(r.cells[letter] ?? "") !== "")) problems.push(`column ${letter}: the rule names it "${text}" but no row fills it`);
   else if (!written) {
     header.cells[letter] = text;
     console.log(`  column ${letter} read as ${text}: ${note}`);
@@ -86,9 +99,17 @@ for (const [field, headerText] of Object.entries(config.sheet.columns)) {
 const columnIndex = (letter: string) => [...letter].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
 // The month columns, in sheet order. They must be consecutive months, each once.
 const monthColumns: Array<{ letter: string; month: number }> = [];
+const monthYears = new Set<number>();
 let period: string | null = null;
 if (config.sheet.monthHeader) {
   for (const [text, letter] of [...letterOf].sort((a, b) => columnIndex(a[1]) - columnIndex(b[1]))) {
+    if (config.sheet.monthHeader === "excel-date") {
+      const date = monthOfExcelDate(text);
+      if (!date) continue;
+      monthYears.add(date.year);
+      monthColumns.push({ letter, month: date.month });
+      continue;
+    }
     if (!config.sheet.monthHeader.test(text)) continue;
     const month = monthOfHeader(text);
     if (month === null) problems.push(`column ${letter} "${text}" looks like a month but is not one`);
@@ -99,14 +120,18 @@ if (config.sheet.monthHeader) {
     if (monthColumns[i].month !== (monthColumns[i - 1].month + 1) % 12) problems.push(`month columns are not consecutive months: ${monthColumns.map((m) => monthLabel(m.month)).join(", ")}`);
   }
   if (monthColumns.length) period = monthColumns.length === 1 ? monthLabel(monthColumns[0].month) : `${monthLabel(monthColumns[0].month)}–${monthLabel(monthColumns.at(-1)!.month)}`;
+  if (period && monthYears.size === 1) period += ` ${[...monthYears][0]}`;
 }
+const totalLetter = column(config.sheet.totalHeader);
+if (config.sheet.totalHeader && !totalLetter) problems.push(`no "${config.sheet.totalHeader}" column (the period total)`);
+for (const text of config.sheet.notRead ?? []) if (!column(text)) problems.push(`no "${text}" column, which the rules say is deliberately not read; update notRead`);
 const months = monthColumns.map((m) => monthLabel(m.month));
 if (problems.length) fail();
 
 // Cells under no header are never read. Say so, so a column added without a header is noticed, not silently dropped.
 const unheaded = new Map<string, number[]>();
 for (const row of rows) {
-  if (row.row === 1) continue;
+  if (row.row <= HEADER_ROW) continue;
   for (const [letter, value] of Object.entries(row.cells)) {
     if (header.cells[letter] !== undefined || norm(value) === "") continue;
     unheaded.set(letter, [...(unheaded.get(letter) ?? []), row.row]);
@@ -203,7 +228,7 @@ function employeeName(raw: string): string | null {
   return alias ?? tidyName(raw);
 }
 
-for (const row of rows.filter((r) => r.row > 1).sort((a, b) => a.row - b.row)) {
+for (const row of rows.filter((r) => r.row > HEADER_ROW).sort((a, b) => a.row - b.row)) {
   const name = cell(row, "name");
   const sheetDistrict = cell(row, "district");
   const sheetBlock = cell(row, "block");
@@ -225,6 +250,11 @@ for (const row of rows.filter((r) => r.row > 1).sort((a, b) => a.row - b.row)) {
     });
     if (monthly.some((v) => !Number.isFinite(v))) continue;
     volume = Math.round(monthly.reduce((a, b) => a + b, 0) * 1000) / 1000;
+    if (totalLetter) {
+      const raw = norm(row.cells[totalLetter] ?? "");
+      const total = raw === "" ? 0 : Number(raw);
+      if (!Number.isFinite(total) || Math.abs(total - volume) > 0.01) problems.push(`${where}: the months add up to ${volume} but ${config.sheet.totalHeader} says "${raw}"`);
+    }
   }
   const status = cell(row, "status") || null;
   const fy = cell(row, "fy") || null;
@@ -241,6 +271,7 @@ for (const row of rows.filter((r) => r.row > 1).sort((a, b) => a.row - b.row)) {
     employee: employeeName(cell(row, "employee")),
     sheetDistrict,
     sheetBlock,
+    ...(config.sheet.columns.parent ? { parent: cell(row, "parent") ? tidyName(cell(row, "parent")) : null } : {}),
   };
   const res = resolve(sheetDistrict, sheetBlock, `${where} (${ruleKey(sheetDistrict, sheetBlock)})`);
   if (!res) continue;
@@ -326,9 +357,16 @@ if (heldList.length) {
 const placeCount = overlay.blocks.length;
 const covered = new Set(placementList.filter((p) => p.rule !== "town").map((p) => p.placeId)).size;
 console.log(`Coverage: ${covered} of ${placeCount} map places have at least one ${lens.noun.one}.`);
-const employees = new Map<string, number>();
-for (const e of [...placementList, ...heldList].flatMap((p) => p.entities)) employees.set(e.employee ?? "(none given)", (employees.get(e.employee ?? "(none given)") ?? 0) + 1);
-console.log(`${lens.employeeLabel} names: ${employees.size} (${[...employees].filter(([n]) => n === "(none given)").map(([, c]) => c)[0] ?? 0} rows give none). Linking to the team happens on the server, against the team in force.`);
+const everyone = [...placementList, ...heldList].flatMap((p) => p.entities);
+if (config.sheet.columns.employee) {
+  const employees = new Map<string, number>();
+  for (const e of everyone) employees.set(e.employee ?? "(none given)", (employees.get(e.employee ?? "(none given)") ?? 0) + 1);
+  console.log(`${lens.employeeLabel} names: ${employees.size} (${[...employees].filter(([n]) => n === "(none given)").map(([, c]) => c)[0] ?? 0} rows give none). Linking to the team happens on the server, against the team in force.`);
+}
+if (config.sheet.columns.parent) {
+  const parents = new Set(everyone.map((e) => e.parent).filter(Boolean));
+  console.log(`${config.sheet.columns.parent}: ${parents.size} different names; ${everyone.filter((e) => !e.parent).length} rows give none.`);
+}
 
 if (!CHECK_ONLY) {
   await writeFile(path.join(GENERATED, lens.file), JSON.stringify(built));

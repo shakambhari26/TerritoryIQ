@@ -22,6 +22,8 @@ export interface BuiltEntity {
   sheetBlock: string;
   /** "Dealer", "Distributor", ... when the sheet has a type column; absent means the lens's default type. */
   type?: string;
+  /** The business this row buys from (a retailer's dealer), cleaned; absent when the lens has no such column. */
+  parent?: string | null;
 }
 
 export interface BuiltPlacement {

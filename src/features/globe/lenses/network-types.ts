@@ -9,7 +9,7 @@
  * Types only; safe for client and server. The built file with every name is network-server-types.ts (server only).
  */
 
-import type { LensId } from "./registry";
+import type { LensId, NetworkLensId } from "./registry";
 
 /** Counts for one place of the shared map. Places with no entity are omitted (count 0). */
 export interface NetworkPlace {
@@ -84,6 +84,8 @@ export interface NetworkEntity {
   volume: number | null;
   monthly: number[] | null;
   employee: { name: string; link: TeamLink } | null;
+  /** The business it buys from (a retailer's dealer), or null when the lens has none. */
+  parent: string | null;
   /** The block exactly as the sheet writes it (shown when it differs from the place name). */
   sheetBlock: string;
 }
@@ -124,3 +126,6 @@ export interface NetworkStatePayload {
 }
 
 export type NetworkPayload = NetworkDistrictPayload | NetworkStatePayload;
+
+/** Each West Bengal network lens's counts, as the page passes them; a lens that has not been built is null or absent. */
+export type Networks = Partial<Record<NetworkLensId, NetworkManifest | null>>;

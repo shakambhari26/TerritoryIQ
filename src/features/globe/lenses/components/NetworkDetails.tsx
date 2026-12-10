@@ -87,14 +87,21 @@ function EntityRow({ entity, lens, period, showSheetBlock, reason }: { entity: N
             <TypeTag type={entity.type} colour={colour} />
           </span>
           {entity.volume !== null ? (
-            <span className="shrink-0 text-xs tabular-nums text-ink-muted" title={period ? `${period} sales` : undefined}>
+            <span className="shrink-0 text-xs tabular-nums text-ink-muted" title={period ? `${period} ${lens.volumeWord}` : undefined}>
               {formatVolume(entity.volume)}
             </span>
           ) : null}
         </p>
-        <p className="text-xs leading-4 text-ink-muted">
-          {lens.employeeLabel}: {entity.employee ? <span className="text-ink">{entity.employee.name}</span> : "not given"} {entity.employee ? <LinkBadge link={entity.employee.link} /> : null}
-        </p>
+        {lens.teamLinked ? (
+          <p className="text-xs leading-4 text-ink-muted">
+            {lens.employeeLabel}: {entity.employee ? <span className="text-ink">{entity.employee.name}</span> : "not given"} {entity.employee ? <LinkBadge link={entity.employee.link} /> : null}
+          </p>
+        ) : null}
+        {lens.parentLabel ? (
+          <p className="text-xs leading-4 text-ink-muted">
+            {lens.parentLabel}: {entity.parent ? <span className="text-ink">{entity.parent}</span> : "not given"}
+          </p>
+        ) : null}
         {showSheetBlock ? <p className="text-[0.6875rem] leading-4 text-ink-subtle">Sheet says: {showSheetBlock}</p> : null}
         {reason ? <p className="text-[0.6875rem] leading-4 text-[#7a5200]">{reason}</p> : null}
       </div>
@@ -119,7 +126,7 @@ function PeopleList({ people, lens, period }: { people: readonly NetworkPerson[]
             </span>
             <span className="shrink-0 text-right text-xs tabular-nums leading-4 text-ink">
               {p.count}
-              {p.volume !== null ? <span className="block text-[0.6875rem] text-ink-muted" title={period ? `${period} sales` : undefined}>{formatVolume(p.volume)}</span> : null}
+              {p.volume !== null ? <span className="block text-[0.6875rem] text-ink-muted" title={period ? `${period} ${lens.volumeWord}` : undefined}>{formatVolume(p.volume)}</span> : null}
             </span>
           </li>
         ))}
@@ -195,7 +202,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
           <h2 className="text-xl font-semibold tracking-tight text-ink">West Bengal {lens.noun.one} network</h2>
           <p className="text-ink-muted">
             {n(c.total)}
-            {Object.keys(network.meta.types).length ? ` (${typeLine(network.meta.types)})` : ""}
+            {Object.keys(network.meta.types).length > 1 ? ` (${typeLine(network.meta.types)})` : ""}
             {network.meta.fy.length ? ` · FY ${network.meta.fy.join(", ")}` : ""}. Red blocks have no {lens.noun.one} yet.
           </p>
         </div>
@@ -208,7 +215,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
         />
         {network.meta.volume !== null && c.total > 0 ? (
           <p className="-mt-2 text-xs text-ink-muted" data-testid="network-sales">
-            {period} sales: <strong className="font-semibold text-ink">{formatVolume(network.meta.volume)}</strong> · {formatVolume(network.meta.volume / c.total)} per {lens.noun.one}
+            {period} {lens.volumeWord}: <strong className="font-semibold text-ink">{formatVolume(network.meta.volume)}</strong> · {formatVolume(network.meta.volume / c.total)} per {lens.noun.one}
           </p>
         ) : null}
         <RankedList title={`Districts · least covered first (share of blocks · ${lens.noun.many})`} rows={districtRows} onSelect={onSelectDistrict} disabled={disabled} />
@@ -236,7 +243,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
         />
         {nd && nd.volume !== null && nd.count > 0 ? (
           <p className="-mt-2 text-xs text-ink-muted">
-            {period} sales: <strong className="font-semibold text-ink">{formatVolume(nd.volume)}</strong> · {formatVolume(nd.volume / nd.count)} per {lens.noun.one}
+            {period} {lens.volumeWord}: <strong className="font-semibold text-ink">{formatVolume(nd.volume)}</strong> · {formatVolume(nd.volume / nd.count)} per {lens.noun.one}
           </p>
         ) : null}
         <RankedList
@@ -302,7 +309,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
           <Swatch colour={countBand(count).colour} />
           <span>
             <strong className="font-semibold">{count ? n(count) : `No ${lens.noun.one} yet`}</strong>
-            {count && here?.volume !== null && here?.volume !== undefined ? ` · ${period} sales ${formatVolume(here.volume)}` : ""}
+            {count && here?.volume !== null && here?.volume !== undefined ? ` · ${period} ${lens.volumeWord} ${formatVolume(here.volume)}` : ""}
           </span>
         </p>
         {!town ? (
@@ -328,7 +335,7 @@ export function NetworkDetails({ lens, network, view, level, district, block, lo
               return (
                 <div>
                   <h3 className="text-xs font-semibold text-ink-muted">
-                    {lens.noun.many[0].toUpperCase() + lens.noun.many.slice(1)} · highest {period ?? ""} sales first
+                    {lens.noun.many[0].toUpperCase() + lens.noun.many.slice(1)} · highest {period ?? ""} {lens.volumeWord} first
                   </h3>
                   <ul className="mt-1 divide-y divide-line" data-testid="network-entities">
                     {sorted.map((e) => (
